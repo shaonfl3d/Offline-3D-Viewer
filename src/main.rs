@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod export;
 mod loaders;
 mod look;
 mod model;
@@ -69,6 +70,20 @@ struct App {
     want_screenshot: bool,
     look: Look,
     want_close: bool,
+    logo: Option<egui::TextureHandle>,
+    mesh_filter: String,
+    /// The selection came from a click in the 3D view: scroll the parts list to it.
+    scroll_to_sel: bool,
+    export_open: bool,
+    export_fmt: export::Format,
+    export_opt: export::Options,
+    /// The file the export options were set up for.
+    export_opt_for: Option<PathBuf>,
+    export_visible_only: bool,
+    export_rx: Option<mpsc::Receiver<Result<export::Report, String>>>,
+    /// Open the export window as soon as the next file has loaded ("Convert a file").
+    convert_after_load: bool,
+    notice: Option<(String, bool, Instant)>,
 }
 
 impl App {
@@ -106,6 +121,20 @@ impl App {
             want_screenshot: false,
             look: Look::new(),
             want_close: false,
+            logo: load_icon().map(|i| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+                cc.egui_ctx.load_texture("app_logo", img, egui::TextureOptions::LINEAR)
+            }),
+            mesh_filter: String::new(),
+            scroll_to_sel: false,
+            export_open: false,
+            export_fmt: export::Format::Fbx,
+            export_opt: export::Options::default(),
+            export_opt_for: None,
+            export_visible_only: true,
+            export_rx: None,
+            convert_after_load: false,
+            notice: None,
         };
         if let Some(p) = initial {
             app.start_load(&cc.egui_ctx, p);
@@ -264,7 +293,11 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{name} - 3D Viewer")));
         self.path = Some(path);
         self.model = Some(model);
+        self.mesh_filter.clear();
         self.fit();
+        if std::mem::take(&mut self.convert_after_load) {
+            self.export_open = true;
+        }
     }
 
     fn poll_loader(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -274,7 +307,10 @@ impl App {
             self.loading = false;
             match result {
                 Ok(m) => self.finish_load(ctx, frame, path, m, ms),
-                Err(e) => self.error = Some(format!("{}: {e}", path.display())),
+                Err(e) => {
+                    self.convert_after_load = false;
+                    self.error = Some(format!("{}: {e}", path.display()));
+                }
             }
         }
     }
@@ -293,6 +329,13 @@ impl App {
         });
         if open {
             self.open_dialog(ctx);
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::E)) && self.model.is_some() {
+            self.export_open = true;
+        }
+        if self.export_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.export_open = false;
+            return;
         }
         let close = ctx.input(|i| i.key_pressed(Key::Escape) || (i.modifiers.command && i.key_pressed(Key::W)));
         if close && self.model.is_some() && !ctx.wants_keyboard_input() {
@@ -342,216 +385,453 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------------ small widgets
+
+    /// Square-ish toolbar button with an icon and an optional label.
+    fn tool_btn(ui: &mut egui::Ui, icon: &str, label: Option<&str>, tip: &str, selected: bool, enabled: bool) -> egui::Response {
+        let p = theme::pal(ui.visuals().dark_mode);
+        let text = match label {
+            Some(l) => format!("{icon}  {l}"),
+            None => icon.to_string(),
+        };
+        let size = if label.is_some() { 14.0 } else { 17.0 };
+        let color = if selected { Color32::WHITE } else { p.text };
+        let btn = egui::Button::new(egui::RichText::new(text).size(size).color(color))
+            .fill(if selected { theme::ACCENT } else { Color32::TRANSPARENT })
+            .stroke(egui::Stroke::NONE)
+            .rounding(egui::Rounding::same(8.0))
+            .min_size(egui::vec2(34.0, 32.0));
+        ui.add_enabled(enabled, btn).on_hover_text(tip)
+    }
+
+    /// A rounded group behind a row of toolbar buttons.
+    fn tool_group<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let p = theme::pal(ui.visuals().dark_mode);
+        egui::Frame::none()
+            .fill(p.card)
+            .stroke(egui::Stroke::new(1.0_f32, p.line))
+            .rounding(egui::Rounding::same(11.0))
+            .inner_margin(egui::Margin::same(3.0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.horizontal(add).inner
+            })
+            .inner
+    }
+
+    /// Rounded "card" section used in the side panels.
+    fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let p = theme::pal(ui.visuals().dark_mode);
+        egui::Frame::none()
+            .fill(p.card)
+            .stroke(egui::Stroke::new(1.0_f32, p.line))
+            .rounding(egui::Rounding::same(12.0))
+            .inner_margin(egui::Margin::same(12.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner
+    }
+
+    fn card_title(ui: &mut egui::Ui, icon: &str, title: &str) {
+        let p = theme::pal(ui.visuals().dark_mode);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(icon).size(16.0).color(theme::ACCENT));
+            ui.label(egui::RichText::new(title).size(14.5).strong().color(p.text));
+        });
+        ui.add_space(2.0);
+    }
+
+    // ------------------------------------------------------------------ top bar
+
     fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal_wrapped(|ui| {
-            let open_btn = egui::Button::new(egui::RichText::new("Open…").color(Color32::WHITE).strong())
-                .fill(theme::ACCENT);
-            if ui.add(open_btn).on_hover_text("Ctrl+O").clicked() {
-                self.open_dialog(ctx);
+        use theme::icon as ic;
+        let p = theme::pal(self.dark);
+        let has = self.model.is_some();
+        let wide = ui.available_width() > 1180.0;
+        ui.horizontal(|ui| {
+            if let Some(t) = &self.logo {
+                ui.add(egui::Image::new((t.id(), egui::vec2(26.0, 26.0))));
             }
-            if ui
-                .add_enabled(self.model.is_some(), egui::Button::new("Close model"))
-                .on_hover_text("Back to the home page (Esc or Ctrl+W)")
-                .clicked()
-            {
-                self.want_close = true;
-            }
-            ui.separator();
-            let has = self.model.is_some();
-            ui.add_enabled_ui(has, |ui| {
-                if ui.button("Fit").on_hover_text("F or double-click the view").clicked() {
-                    self.fit();
+            ui.label(egui::RichText::new("3D Viewer").size(16.5).strong().color(p.text));
+            ui.add_space(10.0);
+
+            Self::tool_group(ui, |ui| {
+                let open = egui::Button::new(egui::RichText::new(format!("{}  Open", ic::FOLDER_OPEN)).color(Color32::WHITE).strong())
+                    .fill(theme::ACCENT)
+                    .rounding(egui::Rounding::same(8.0))
+                    .min_size(egui::vec2(34.0, 32.0));
+                if ui.add(open).on_hover_text("Open a 3D file (Ctrl+O)").clicked() {
+                    self.open_dialog(ctx);
                 }
-                ui.selectable_value(&mut self.mode, 0, "Solid");
-                ui.selectable_value(&mut self.mode, 2, "Solid + edges");
-                ui.selectable_value(&mut self.mode, 1, "Wireframe");
-                ui.separator();
-                egui::ComboBox::from_id_salt("toolbar_shader")
-                    .selected_text(format!("Shader: {}", SHADERS[self.look.shader as usize]))
-                    .show_ui(ui, |ui| {
-                        for (i, n) in SHADERS.iter().enumerate() {
-                            ui.selectable_value(&mut self.look.shader, i as u8, *n);
-                        }
-                    });
-                #[cfg(any(feature = "cad", feature = "cad-system"))]
-                {
-                    let names = ["CAD detail: Draft", "CAD detail: Normal", "CAD detail: Fine"];
-                    let mut q = loaders::cad::quality();
-                    egui::ComboBox::from_id_salt("toolbar_cadq")
-                        .selected_text(names[q as usize])
-                        .show_ui(ui, |ui| {
-                            for (i, n) in names.iter().enumerate() {
-                                ui.selectable_value(&mut q, i as u8, *n);
-                            }
-                        });
-                    if q != loaders::cad::quality() {
-                        loaders::cad::set_quality(q);
-                        if let Some(p) = self.path.clone() {
-                            if loaders::is_cad(&p) {
-                                self.start_load(ctx, p);
-                            }
-                        }
-                    }
+                if Self::tool_btn(ui, ic::EXPORT, Some("Export"), "Convert / export to OBJ, FBX, GLB, STL or PLY (Ctrl+E)", false, has).clicked() {
+                    self.export_open = true;
                 }
-                ui.separator();
-                ui.checkbox(&mut self.flat, "Flat shading");
-                if ui.checkbox(&mut self.z_up, "Z-up model").changed() {
-                    self.z_up_auto = false;
-                    self.fit();
-                }
-                ui.separator();
-                if ui.button("Save image").clicked() {
-                    self.want_screenshot = true;
+                if Self::tool_btn(ui, ic::X, None, "Close model (Esc)", false, has).clicked() {
+                    self.want_close = true;
                 }
             });
+
+            Self::tool_group(ui, |ui| {
+                if Self::tool_btn(ui, ic::CORNERS_OUT, None, "Fit to view (F, or double-click)", false, has).clicked() {
+                    self.fit();
+                }
+                let modes = [(0u8, ic::CUBE, "Solid"), (2, ic::POLYGON, "Solid + edges"), (1, ic::CUBE_TRANSPARENT, "Wireframe")];
+                for (m, icon, name) in modes {
+                    let label = if wide { Some(name) } else { None };
+                    if Self::tool_btn(ui, icon, label, &format!("{name} (W cycles)"), self.mode == m, has).clicked() {
+                        self.mode = m;
+                    }
+                }
+            });
+
+            Self::tool_group(ui, |ui| {
+                ui.add_enabled_ui(has, |ui| {
+                    ui.label(egui::RichText::new(ic::PALETTE).size(17.0).color(p.muted));
+                    egui::ComboBox::from_id_salt("toolbar_shader")
+                        .selected_text(SHADERS[self.look.shader as usize])
+                        .width(96.0)
+                        .show_ui(ui, |ui| {
+                            for (i, n) in SHADERS.iter().enumerate() {
+                                ui.selectable_value(&mut self.look.shader, i as u8, *n);
+                            }
+                        });
+                });
+            });
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.dark { "Light theme" } else { "Dark theme" };
-                if ui.button(label).clicked() {
+                let (icon, tip) = if self.dark { (ic::SUN, "Light theme") } else { (ic::MOON, "Dark theme") };
+                if Self::tool_btn(ui, icon, None, tip, false, true).clicked() {
                     self.dark = !self.dark;
                     theme::apply(ctx, self.dark);
                 }
+                if Self::tool_btn(ui, ic::CAMERA, None, "Save the view as a PNG image", false, has).clicked() {
+                    self.want_screenshot = true;
+                }
+                if let Some(path) = &self.path {
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    let fmt = self.model.as_ref().map(|m| m.format.clone()).unwrap_or_default();
+                    egui::Frame::none()
+                        .fill(p.accent_soft)
+                        .rounding(egui::Rounding::same(20.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(format!("{}  {}   {}", ic::FILE, name, fmt)).size(13.0).color(p.text));
+                        })
+                        .response
+                        .on_hover_text(path.display().to_string());
+                }
             });
         });
     }
 
+    // ------------------------------------------------------------------ left panel: parts
+
     fn mesh_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Meshes");
-        let Some(model) = &self.model else {
-            ui.weak("No model loaded");
-            return;
-        };
+        use theme::icon as ic;
+        let p = theme::pal(self.dark);
+        let Some(model) = &self.model else { return };
         ui.horizontal(|ui| {
-            if ui.small_button("Show all").clicked() {
-                self.visible.iter_mut().for_each(|v| *v = true);
-            }
-            if ui.small_button("Hide all").clicked() {
-                self.visible.iter_mut().for_each(|v| *v = false);
-            }
-            if ui.small_button("Deselect").clicked() {
-                self.selected = None;
+            ui.label(egui::RichText::new(ic::STACK).size(17.0).color(theme::ACCENT));
+            ui.label(egui::RichText::new("Parts").size(15.0).strong().color(p.text));
+            egui::Frame::none()
+                .fill(p.accent_soft)
+                .rounding(egui::Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(7.0, 1.0))
+                .show(ui, |ui| ui.label(egui::RichText::new(model.meshes.len().to_string()).size(12.0).color(p.text)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if Self::tool_btn(ui, ic::EYE_SLASH, None, "Hide all", false, true).clicked() {
+                    self.visible.iter_mut().for_each(|v| *v = false);
+                }
+                if Self::tool_btn(ui, ic::EYE, None, "Show all", false, true).clicked() {
+                    self.visible.iter_mut().for_each(|v| *v = true);
+                }
+            });
+        });
+        ui.add_space(2.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.mesh_filter)
+                .hint_text(format!("{}  Search parts", ic::MAGNIFYING_GLASS))
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+
+        let filter = self.mesh_filter.to_lowercase();
+        let mut toggle_vis: Option<usize> = None;
+        let mut select: Option<Option<usize>> = None;
+        let scroll_to = std::mem::take(&mut self.scroll_to_sel);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, m) in model.meshes.iter().enumerate() {
+                if !filter.is_empty() && !m.name.to_lowercase().contains(&filter) {
+                    continue;
+                }
+                let sel = self.selected == Some(i);
+                let vis = self.visible.get(i).copied().unwrap_or(true);
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+                let painter = ui.painter_at(rect);
+                if sel {
+                    painter.rect_filled(rect, 8.0, p.accent_soft);
+                    painter.rect_stroke(rect.shrink(0.5), 8.0, egui::Stroke::new(1.0_f32, theme::ACCENT));
+                } else if resp.hovered() {
+                    painter.rect_filled(rect, 8.0, p.card_hi);
+                }
+                // eye toggle
+                let eye_rect = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 3.0), egui::vec2(24.0, 24.0));
+                let eye = ui.interact(eye_rect, ui.id().with(("eye", i)), Sense::click()).on_hover_text(if vis { "Hide" } else { "Show" });
+                if eye.hovered() {
+                    painter.rect_filled(eye_rect, 6.0, p.card_hi);
+                }
+                painter.text(
+                    eye_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    if vis { ic::EYE } else { ic::EYE_SLASH },
+                    egui::FontId::proportional(15.0),
+                    if vis { p.muted } else { p.faint },
+                );
+                // colour swatch + name
+                let c = m.color.map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8);
+                painter.circle_filled(egui::pos2(rect.min.x + 38.0, rect.center().y), 4.5, Color32::from_rgb(c[0], c[1], c[2]));
+                let tri = fmt_int(m.triangle_count());
+                let tri_w = 8.0 + tri.len() as f32 * 6.6;
+                let name_clip = egui::Rect::from_min_max(egui::pos2(rect.min.x + 50.0, rect.min.y), egui::pos2(rect.max.x - tri_w - 6.0, rect.max.y));
+                painter.with_clip_rect(name_clip).text(
+                    egui::pos2(name_clip.min.x, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &m.name,
+                    egui::FontId::proportional(13.5),
+                    if vis { p.text } else { p.faint },
+                );
+                painter.text(
+                    egui::pos2(rect.max.x - 8.0, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    tri,
+                    egui::FontId::proportional(11.5),
+                    p.faint,
+                );
+                if eye.clicked() {
+                    toggle_vis = Some(i);
+                } else if resp.on_hover_text(format!("{}\n{} triangles", m.name, fmt_int(m.triangle_count()))).clicked() {
+                    select = Some(if sel { None } else { Some(i) });
+                }
+                if sel && scroll_to {
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                }
             }
         });
-        ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (i, m) in model.meshes.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.visible[i], "");
-                    let sel = self.selected == Some(i);
-                    if ui.selectable_label(sel, &m.name).clicked() {
-                        self.selected = if sel { None } else { Some(i) };
+        if let Some(i) = toggle_vis {
+            if let Some(v) = self.visible.get_mut(i) {
+                *v = !*v;
+            }
+        }
+        if let Some(s) = select {
+            self.selected = s;
+        }
+    }
+
+    // ------------------------------------------------------------------ right panel: details
+
+    fn stat_tiles(ui: &mut egui::Ui, s: &Stats, parts: Option<usize>) {
+        use theme::icon as ic;
+        let p = theme::pal(ui.visuals().dark_mode);
+        let mut items: Vec<(&str, &str, String)> = vec![
+            (ic::DOTS_NINE, "Vertices", fmt_int(s.vertices)),
+            (ic::TRIANGLE, "Triangles", fmt_int(s.triangles)),
+        ];
+        if let Some(n) = parts {
+            items.push((ic::STACK, "Parts", fmt_int(n)));
+        }
+        items.push((ic::RULER, "Size X", fmt_f(s.size[0] as f64)));
+        items.push((ic::RULER, "Size Y", fmt_f(s.size[1] as f64)));
+        items.push((ic::RULER, "Size Z", fmt_f(s.size[2] as f64)));
+        items.push((ic::CUBE, "Volume", fmt_f(s.volume.abs())));
+        items.push((ic::SQUARES_FOUR, "Surface", fmt_f(s.surface)));
+        let w = ((ui.available_width() - 6.0) / 2.0).max(60.0);
+        egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+            for (k, (icon, label, value)) in items.iter().enumerate() {
+                egui::Frame::none()
+                    .fill(p.card_hi)
+                    .rounding(egui::Rounding::same(9.0))
+                    .inner_margin(egui::Margin::symmetric(9.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 18.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(egui::RichText::new(format!("{icon} {label}")).size(11.5).color(p.muted));
+                            ui.label(egui::RichText::new(value).size(15.0).strong().color(p.text));
+                        });
+                    });
+                if k % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    }
+
+    fn details_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use theme::icon as ic;
+        let p = theme::pal(self.dark);
+        if self.model.is_none() {
+            return;
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let model = self.model.as_ref().unwrap();
+            Self::card(ui, |ui| {
+                Self::card_title(ui, ic::INFO, "Model");
+                Self::stat_tiles(ui, &self.stats, Some(model.meshes.len()));
+                ui.label(egui::RichText::new("Volume is only meaningful for closed (watertight) meshes.").size(11.5).color(p.faint));
+            });
+            if let Some(i) = self.selected {
+                ui.add_space(8.0);
+                Self::card(ui, |ui| {
+                    Self::card_title(ui, ic::CURSOR_CLICK, "Selected part");
+                    ui.label(egui::RichText::new(&model.meshes[i].name).size(13.5).color(p.text));
+                    ui.add_space(2.0);
+                    Self::stat_tiles(ui, &self.mesh_stats[i], None);
+                    if let Some((mn, mx)) = self.mesh_stats[i].bounds {
+                        ui.label(
+                            egui::RichText::new(format!("Min ({:.2}, {:.2}, {:.2})\nMax ({:.2}, {:.2}, {:.2})", mn.x, mn.y, mn.z, mx.x, mx.y, mx.z))
+                                .size(11.5)
+                                .color(p.faint),
+                        );
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            Self::card(ui, |ui| {
+                egui::CollapsingHeader::new(egui::RichText::new(format!("{}  Appearance", ic::PALETTE)).strong().size(14.5))
+                    .default_open(true)
+                    .show(ui, |ui| self.look.ui(ui));
+            });
+            ui.add_space(8.0);
+            Self::card(ui, |ui| {
+                egui::CollapsingHeader::new(egui::RichText::new(format!("{}  View", ic::SLIDERS)).strong().size(14.5))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.checkbox(&mut self.flat, "Flat shading");
+                        if ui.checkbox(&mut self.z_up, "Z-up model (stand CAD files upright)").changed() {
+                            self.z_up_auto = false;
+                            self.fit();
+                        }
+                        #[cfg(any(feature = "cad", feature = "cad-system"))]
+                        {
+                            let names = ["Draft", "Normal", "Fine"];
+                            let mut q = loaders::cad::quality();
+                            ui.horizontal(|ui| {
+                                ui.label("CAD detail");
+                                egui::ComboBox::from_id_salt("cad_q").selected_text(names[q as usize]).show_ui(ui, |ui| {
+                                    for (i, n) in names.iter().enumerate() {
+                                        ui.selectable_value(&mut q, i as u8, *n);
+                                    }
+                                });
+                            });
+                            if q != loaders::cad::quality() {
+                                loaders::cad::set_quality(q);
+                                if let Some(path) = self.path.clone() {
+                                    if loaders::is_cad(&path) {
+                                        self.start_load(ctx, path);
+                                    }
+                                }
+                            }
+                        }
+                        #[cfg(not(any(feature = "cad", feature = "cad-system")))]
+                        let _ = ctx;
+                    });
+            });
+            ui.add_space(8.0);
+            let model = self.model.as_ref().unwrap();
+            Self::card(ui, |ui| {
+                Self::card_title(ui, ic::FILE, "File");
+                egui::Grid::new("file").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
+                    let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                        ui.label(egui::RichText::new(k).color(p.muted));
+                        ui.label(egui::RichText::new(v).color(p.text));
+                        ui.end_row();
+                    };
+                    if let Some(path) = &self.path {
+                        row(ui, "Name", path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string());
+                    }
+                    row(ui, "Format", model.format.clone());
+                    row(ui, "File size", fmt_bytes(self.file_size));
+                    row(ui, "Load time", format!("{} ms", self.load_ms));
+                });
+                if let Some(path) = &self.path {
+                    ui.label(egui::RichText::new(path.display().to_string()).size(11.5).color(p.faint));
+                }
+            });
+            if !model.materials.is_empty() {
+                ui.add_space(8.0);
+                Self::card(ui, |ui| {
+                    Self::card_title(ui, ic::DROP, &format!("Materials ({})", model.materials.len()));
+                    for mat in &model.materials {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                            let c = mat.color.map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8);
+                            ui.painter().rect_filled(r, 4.0, Color32::from_rgb(c[0], c[1], c[2]));
+                            ui.label(egui::RichText::new(&mat.name).color(p.text));
+                        });
                     }
                 });
             }
         });
     }
 
-    fn details_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Details");
-        ui.separator();
-        let Some(model) = &self.model else {
-            ui.weak("Open a file to see its details.");
-            return;
-        };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::CollapsingHeader::new("Shader & Lighting")
-                .default_open(true)
-                .show(ui, |ui| self.look.ui(ui));
-            ui.add_space(6.0);
-            ui.separator();
-            let stat_grid = |ui: &mut egui::Ui, id: &str, s: &Stats| {
-                egui::Grid::new(id).num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                    ui.label("Vertices:");
-                    ui.label(fmt_int(s.vertices));
-                    ui.end_row();
-                    ui.label("Triangles:");
-                    ui.label(fmt_int(s.triangles));
-                    ui.end_row();
-                    ui.label("Size X:");
-                    ui.label(fmt_f(s.size[0] as f64));
-                    ui.end_row();
-                    ui.label("Size Y:");
-                    ui.label(fmt_f(s.size[1] as f64));
-                    ui.end_row();
-                    ui.label("Size Z:");
-                    ui.label(fmt_f(s.size[2] as f64));
-                    ui.end_row();
-                    ui.label("Volume:");
-                    ui.label(fmt_f(s.volume.abs()));
-                    ui.end_row();
-                    ui.label("Surface:");
-                    ui.label(fmt_f(s.surface));
-                    ui.end_row();
-                });
-            };
-            stat_grid(ui, "total", &self.stats);
-            ui.weak("Volume is only meaningful for closed (watertight) meshes.");
+    // ------------------------------------------------------------------ viewport
 
-            if let Some(i) = self.selected {
-                ui.add_space(8.0);
-                ui.strong(format!("Selected: {}", model.meshes[i].name));
-                stat_grid(ui, "sel", &self.mesh_stats[i]);
-                if let Some((mn, mx)) = self.mesh_stats[i].bounds {
-                    ui.weak(format!(
-                        "Min ({:.2}, {:.2}, {:.2})\nMax ({:.2}, {:.2}, {:.2})",
-                        mn.x, mn.y, mn.z, mx.x, mx.y, mx.z
-                    ));
+    /// Finds the visible part under a screen position (nearest hit along the camera ray).
+    fn pick(&self, rect: egui::Rect, pos: egui::Pos2, mvp: Mat4) -> Option<usize> {
+        let model = self.model.as_ref()?;
+        let ndc_x = (pos.x - rect.left()) / rect.width() * 2.0 - 1.0;
+        let ndc_y = 1.0 - (pos.y - rect.top()) / rect.height() * 2.0;
+        let inv = mvp.inverse();
+        let o = inv.project_point3(Vec3::new(ndc_x, ndc_y, -1.0));
+        let far = inv.project_point3(Vec3::new(ndc_x, ndc_y, 1.0));
+        let d = far - o;
+        let mut best: Option<(f32, usize)> = None;
+        for (i, m) in model.meshes.iter().enumerate() {
+            if !self.visible.get(i).copied().unwrap_or(true) {
+                continue;
+            }
+            if let Some(b) = model::mesh_bounds(m) {
+                if !ray_hits_box(o, d, b.min, b.max) {
+                    continue;
                 }
             }
-
-            ui.add_space(10.0);
-            ui.strong("File");
-            egui::Grid::new("file").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                if let Some(p) = &self.path {
-                    ui.label("Name:");
-                    ui.label(p.file_name().and_then(|n| n.to_str()).unwrap_or(""));
-                    ui.end_row();
+            for t in m.indices.chunks_exact(3) {
+                let a = Vec3::from(m.positions[t[0] as usize]);
+                let b = Vec3::from(m.positions[t[1] as usize]);
+                let c = Vec3::from(m.positions[t[2] as usize]);
+                if let Some(s) = ray_triangle(o, d, a, b, c) {
+                    if best.map_or(true, |(bs, _)| s < bs) {
+                        best = Some((s, i));
+                    }
                 }
-                ui.label("Format:");
-                ui.label(&model.format);
-                ui.end_row();
-                ui.label("File size:");
-                ui.label(fmt_bytes(self.file_size));
-                ui.end_row();
-                ui.label("Meshes:");
-                ui.label(fmt_int(model.meshes.len()));
-                ui.end_row();
-                ui.label("Load time:");
-                ui.label(format!("{} ms", self.load_ms));
-                ui.end_row();
-            });
-            if let Some(p) = &self.path {
-                ui.weak(p.display().to_string());
             }
-
-            ui.add_space(10.0);
-            ui.strong(format!("Materials ({})", model.materials.len()));
-            for mat in &model.materials {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
-                    let c = mat.color;
-                    ui.painter().rect_filled(
-                        r,
-                        3.0,
-                        Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8),
-                    );
-                    ui.label(&mat.name);
-                });
-            }
-        });
+        }
+        best.map(|(_, i)| i)
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use theme::icon as ic;
+        let p = theme::pal(self.dark);
         let rect = ui.available_rect_before_wrap();
         self.view_rect = rect;
-        let bg = if self.look.bg_custom {
-            let c = self.look.bg;
-            Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
-        } else if self.dark {
-            Color32::from_rgb(34, 37, 43)
+        if self.look.bg_custom {
+            let c = self.look.bg.map(|x| (x * 255.0) as u8);
+            ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
         } else {
-            Color32::from_rgb(244, 245, 247)
-        };
-        ui.painter().rect_filled(rect, 0.0, bg);
+            // soft vertical gradient
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(rect.left_top(), p.view_top);
+            mesh.colored_vertex(rect.right_top(), p.view_top);
+            mesh.colored_vertex(rect.right_bottom(), p.view_bottom);
+            mesh.colored_vertex(rect.left_bottom(), p.view_bottom);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().add(egui::Shape::mesh(mesh));
+        }
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
 
         if self.model.is_none() {
@@ -581,9 +861,6 @@ impl App {
                 self.cam.dist = (self.cam.dist * (1.0 - scroll * 0.0016)).clamp(self.cam.radius * 0.02, self.cam.radius * 80.0);
             }
         }
-        if resp.double_clicked() {
-            self.fit();
-        }
 
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
         let r = self.cam.radius;
@@ -592,8 +869,23 @@ impl App {
         let proj = Mat4::perspective_rh_gl(FOV_Y, aspect, near, far);
         let view = self.cam.view();
         let model_m = self.model_matrix();
+        let mvp = proj * view * model_m;
+
+        if resp.double_clicked() {
+            self.fit();
+        } else if resp.clicked() {
+            // Click selects the part under the cursor (and highlights it in the parts list).
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let hit = self.pick(rect, pos, mvp);
+                if hit.is_some() && hit != self.selected {
+                    self.scroll_to_sel = true;
+                }
+                self.selected = hit;
+            }
+        }
+
         let params = DrawParams {
-            mvp: proj * view * model_m,
+            mvp,
             view_model: view * model_m,
             flat: self.flat,
             mode: self.mode,
@@ -608,13 +900,53 @@ impl App {
         });
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 
-        // Hint text
-        ui.painter().text(
-            rect.left_bottom() + egui::vec2(10.0, -8.0),
+        // Selected part chip (top-left)
+        if let (Some(i), Some(model)) = (self.selected, self.model.as_ref()) {
+            let name = model.meshes[i].name.clone();
+            let area = egui::Area::new(egui::Id::new("sel_chip")).fixed_pos(rect.left_top() + egui::vec2(12.0, 12.0)).order(egui::Order::Foreground);
+            area.show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(p.card)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT))
+                    .rounding(egui::Rounding::same(18.0))
+                    .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(ic::CURSOR_CLICK).color(theme::ACCENT));
+                            ui.label(egui::RichText::new(name).color(p.text).size(13.0));
+                            if ui.add(egui::Button::new(egui::RichText::new(ic::X).size(12.0)).frame(false)).on_hover_text("Deselect").clicked() {
+                                self.selected = None;
+                            }
+                        });
+                    });
+            });
+        }
+
+        // Orientation gizmo (bottom-right)
+        let center = rect.right_bottom() + egui::vec2(-46.0, -46.0);
+        let rot = glam::Mat3::from_mat4(view * model_m);
+        let mut axes = [(Vec3::X, "X", Color32::from_rgb(235, 87, 87)), (Vec3::Y, "Y", Color32::from_rgb(110, 200, 90)), (Vec3::Z, "Z", Color32::from_rgb(80, 140, 250))]
+            .map(|(a, n, c)| (rot * a, n, c));
+        axes.sort_by(|a, b| a.0.z.partial_cmp(&b.0.z).unwrap_or(std::cmp::Ordering::Equal));
+        let painter = ui.painter_at(rect);
+        painter.circle_filled(center, 36.0, Color32::from_black_alpha(if self.dark { 60 } else { 18 }));
+        for (v, n, c) in axes {
+            let tip = center + egui::vec2(v.x, -v.y) * 26.0;
+            painter.line_segment([center, tip], egui::Stroke::new(2.5_f32, c));
+            painter.circle_filled(tip, 8.0, c);
+            painter.text(tip, egui::Align2::CENTER_CENTER, n, egui::FontId::proportional(10.5), Color32::WHITE);
+        }
+
+        // Hint (bottom-left)
+        painter.text(
+            rect.left_bottom() + egui::vec2(12.0, -10.0),
             egui::Align2::LEFT_BOTTOM,
-            "Left-drag: orbit   Shift+drag: light   Right/Middle-drag: pan   Wheel: zoom   Double-click: fit",
+            format!(
+                "{}  Click: select   Drag: orbit   Shift+drag: light   Right-drag: pan   Wheel: zoom   Double-click: fit",
+                ic::MOUSE
+            ),
             egui::FontId::proportional(12.0),
-            if self.dark { Color32::from_gray(140) } else { Color32::from_gray(110) },
+            p.faint,
         );
         if self.want_screenshot {
             self.want_screenshot = false;
@@ -622,89 +954,334 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------------ home screen
+
     fn empty_state(&mut self, ui: &mut egui::Ui, rect: egui::Rect, ctx: &egui::Context) {
-        let dark = self.dark;
-        let muted = if dark { Color32::from_gray(140) } else { Color32::from_gray(105) };
-        let strong = if dark { Color32::from_gray(232) } else { Color32::from_gray(30) };
+        use theme::icon as ic;
+        let p = theme::pal(self.dark);
         ui.painter().text(
-            rect.center_bottom() + egui::vec2(0.0, -16.0),
+            rect.center_bottom() + egui::vec2(0.0, -14.0),
             egui::Align2::CENTER_BOTTOM,
-            "Developed by Azizul Haque Shaon",
-            egui::FontId::proportional(13.0),
-            muted,
+            format!("Developed by Azizul Haque Shaon   ·   v{}", env!("CARGO_PKG_VERSION")),
+            egui::FontId::proportional(12.5),
+            p.faint,
         );
 
-        let card_w = 580.0_f32.min((rect.width() - 48.0).max(260.0));
-        let card_h = 420.0_f32.min((rect.height() - 70.0).max(260.0));
-        let card = egui::Rect::from_center_size(rect.center() + egui::vec2(0.0, -12.0), egui::vec2(card_w, card_h));
+        let card_w = 620.0_f32.min((rect.width() - 48.0).max(280.0));
+        let card_h = 520.0_f32.min((rect.height() - 60.0).max(300.0));
+        let card = egui::Rect::from_center_size(rect.center() + egui::vec2(0.0, -10.0), egui::vec2(card_w, card_h));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(card));
         child.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("3D Viewer").size(42.0).strong().color(theme::ACCENT));
-            ui.label(egui::RichText::new("Open any 3D model. Fully offline.").size(16.0).color(muted));
+            if let Some(t) = &self.logo {
+                ui.add(egui::Image::new((t.id(), egui::vec2(64.0, 64.0))));
+            }
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("3D Viewer").size(36.0).strong().color(p.text));
+            ui.label(egui::RichText::new("View, inspect and convert 3D models. Fully offline.").size(15.0).color(p.muted));
             ui.add_space(18.0);
 
             // Drop zone
-            let (zone, _) = ui.allocate_exact_size(egui::vec2(card_w, 150.0), Sense::hover());
+            let (zone, _) = ui.allocate_exact_size(egui::vec2(card_w, 190.0), Sense::hover());
             let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-            let border = if hovering { theme::ACCENT } else if dark { Color32::from_gray(70) } else { Color32::from_gray(190) };
-            let fill = if dark { Color32::from_rgb(30, 33, 41) } else { Color32::WHITE };
-            ui.painter().rect(zone, 16.0, fill, egui::Stroke::new(1.6_f32, border));
+            let border = if hovering { theme::ACCENT } else { p.line };
+            ui.painter().rect(zone, 18.0, p.card, egui::Stroke::new(1.5_f32, border));
+            // dashed inner outline
+            let inner = zone.shrink(10.0);
+            let dash = egui::Shape::dashed_line(
+                &[inner.left_top(), inner.right_top(), inner.right_bottom(), inner.left_bottom(), inner.left_top()],
+                egui::Stroke::new(1.2_f32, if hovering { theme::ACCENT } else { p.faint }),
+                7.0,
+                5.0,
+            );
+            ui.painter().extend(dash);
             if self.loading {
-                ui.painter().text(
-                    zone.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "Loading…",
-                    egui::FontId::proportional(20.0),
-                    strong,
-                );
+                ui.painter().text(zone.center(), egui::Align2::CENTER_CENTER, format!("{}  Loading…", ic::SPINNER), egui::FontId::proportional(20.0), p.text);
+                ctx.request_repaint();
             } else {
-                ui.painter().text(
-                    zone.center() + egui::vec2(0.0, -30.0),
-                    egui::Align2::CENTER_CENTER,
-                    "Drag and drop a 3D file here",
-                    egui::FontId::proportional(20.0),
-                    strong,
-                );
-                ui.painter().text(
-                    zone.center() + egui::vec2(0.0, -4.0),
-                    egui::Align2::CENTER_CENTER,
-                    "or",
-                    egui::FontId::proportional(14.0),
-                    muted,
-                );
-                let btn = egui::Button::new(egui::RichText::new("Open file…").color(Color32::WHITE).strong())
+                ui.painter().text(zone.center() + egui::vec2(0.0, -52.0), egui::Align2::CENTER_CENTER, ic::UPLOAD_SIMPLE, egui::FontId::proportional(34.0), theme::ACCENT);
+                ui.painter().text(zone.center() + egui::vec2(0.0, -16.0), egui::Align2::CENTER_CENTER, "Drop a 3D file here", egui::FontId::proportional(19.0), p.text);
+                let bw = 158.0;
+                let open = egui::Button::new(egui::RichText::new(format!("{}  Open file", ic::FOLDER_OPEN)).color(Color32::WHITE).strong())
                     .fill(theme::ACCENT)
-                    .min_size(egui::vec2(150.0, 34.0));
-                let r = ui.put(egui::Rect::from_center_size(zone.center() + egui::vec2(0.0, 38.0), egui::vec2(150.0, 34.0)), btn);
-                if r.clicked() {
+                    .rounding(egui::Rounding::same(10.0));
+                let row = egui::Rect::from_center_size(zone.center() + egui::vec2(0.0, 34.0), egui::vec2(bw * 2.0 + 10.0, 36.0));
+                let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                bui.spacing_mut().item_spacing.x = 10.0;
+                let r = bui.add_sized([bw, 36.0], open);
+                if r.on_hover_text("Ctrl+O").clicked() {
+                    self.open_dialog(ctx);
+                }
+                let conv = egui::Button::new(egui::RichText::new(format!("{}  Convert a file", ic::ARROWS_LEFT_RIGHT)).color(p.text))
+                    .fill(p.card_hi)
+                    .rounding(egui::Rounding::same(10.0));
+                let r = bui.add_sized([bw, 36.0], conv);
+                if r.on_hover_text("Open a file, then choose OBJ, FBX, GLB, STL or PLY").clicked() {
+                    self.convert_after_load = true;
                     self.open_dialog(ctx);
                 }
             }
 
-            ui.add_space(20.0);
-            ui.label(egui::RichText::new("SUPPORTED FORMATS").size(11.5).color(muted));
-            ui.label(
-                egui::RichText::new(loaders::SUPPORTED.iter().map(|e| e.to_uppercase()).collect::<Vec<_>>().join("   "))
-                    .size(13.5)
-                    .color(strong),
-            );
-            ui.add_space(4.0);
+            ui.add_space(18.0);
+            let chips = |ui: &mut egui::Ui, title: &str, items: &[&str]| {
+                ui.label(egui::RichText::new(title).size(11.0).color(p.faint));
+                ui.add_space(2.0);
+                let w: f32 = items.iter().map(|e| e.len() as f32 * 7.6 + 22.0).sum::<f32>() + (items.len() as f32 - 1.0) * 5.0;
+                ui.allocate_ui_with_layout(egui::vec2(w.min(card_w), 26.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                    for e in items {
+                        egui::Frame::none()
+                            .fill(p.card_hi)
+                            .rounding(egui::Rounding::same(12.0))
+                            .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+                            .show(ui, |ui| ui.label(egui::RichText::new(*e).size(12.0).color(p.text)));
+                    }
+                });
+                ui.add_space(8.0);
+            };
+            chips(ui, "OPENS", &["STL", "OBJ", "FBX", "GLB", "GLTF", "PLY", "OFF", "3MF", "AMF", "DAE", "WRL", "3DS", "BIM"]);
             if loaders::CAD_ENABLED {
-                ui.label(egui::RichText::new("Coming next: IFC   3DM").size(12.5).color(muted));
-            } else {
-                ui.label(
-                    egui::RichText::new("STEP, IGES, BREP, FCSTD need the CAD build.  Coming later: IFC, 3DM")
-                        .size(12.5)
-                        .color(muted),
-                );
+                chips(ui, "CAD", &["STEP", "IGES", "BREP", "FCSTD"]);
             }
+            chips(ui, "CONVERTS TO", &["OBJ", "FBX", "GLB", "STL", "PLY"]);
         });
     }
+
+    // ------------------------------------------------------------------ export window
+
+    fn default_unit(&self) -> export::Unit {
+        let ext = self.path.as_deref().map(loaders::ext_of).unwrap_or_default();
+        match ext.as_str() {
+            "step" | "stp" | "iges" | "igs" | "brep" | "brp" | "fcstd" | "stl" | "3mf" | "amf" | "ply" | "off" => export::Unit::Millimeter,
+            "gltf" | "glb" | "bim" => export::Unit::Meter,
+            _ => export::Unit::Centimeter,
+        }
+    }
+
+    fn export_window(&mut self, ctx: &egui::Context) {
+        use theme::icon as ic;
+        if !self.export_open || self.model.is_none() {
+            self.export_open = false;
+            return;
+        }
+        let p = theme::pal(self.dark);
+        if self.export_opt_for.as_ref() != self.path.as_ref() {
+            // New file: reset the options to suit it.
+            self.export_opt = export::Options { source_z_up: self.z_up, unit: self.default_unit(), scale: 1.0 };
+            self.export_opt_for = self.path.clone();
+        }
+        let n_visible = self.visible.iter().filter(|v| **v).count();
+        let n_all = self.visible.len();
+        let mut open = true;
+        let mut go = false;
+        egui::Window::new(egui::RichText::new(format!("{}  Export / Convert", ic::EXPORT)).strong().size(16.0))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .default_width(440.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.label(egui::RichText::new("Save the model in a format other 3D programs open.").color(p.muted));
+                ui.add_space(6.0);
+                for f in export::FORMATS {
+                    let sel = self.export_fmt == f;
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), Sense::click());
+                    let painter = ui.painter_at(rect);
+                    painter.rect(
+                        rect,
+                        10.0,
+                        if sel { p.accent_soft } else if resp.hovered() { p.card_hi } else { Color32::TRANSPARENT },
+                        egui::Stroke::new(1.0_f32, if sel { theme::ACCENT } else { p.line }),
+                    );
+                    painter.text(
+                        rect.left_center() + egui::vec2(18.0, 0.0),
+                        egui::Align2::CENTER_CENTER,
+                        if sel { ic::RADIO_BUTTON } else { ic::CIRCLE },
+                        egui::FontId::proportional(16.0),
+                        if sel { theme::ACCENT } else { p.faint },
+                    );
+                    painter.text(rect.left_top() + egui::vec2(36.0, 7.0), egui::Align2::LEFT_TOP, f.title(), egui::FontId::proportional(14.5), p.text);
+                    painter.with_clip_rect(rect.shrink(4.0)).text(
+                        rect.left_top() + egui::vec2(36.0, 26.0),
+                        egui::Align2::LEFT_TOP,
+                        f.hint(),
+                        egui::FontId::proportional(11.5),
+                        p.muted,
+                    );
+                    if resp.clicked() {
+                        self.export_fmt = f;
+                    }
+                }
+                ui.add_space(8.0);
+                egui::Grid::new("exp_opts").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Parts").color(p.muted));
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.export_visible_only, true, format!("Visible ({n_visible})"));
+                        ui.selectable_value(&mut self.export_visible_only, false, format!("All ({n_all})"));
+                    });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Model units").color(p.muted));
+                    egui::ComboBox::from_id_salt("exp_unit").selected_text(self.export_opt.unit.label()).show_ui(ui, |ui| {
+                        for u in export::UNITS {
+                            ui.selectable_value(&mut self.export_opt.unit, u, u.label());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Scale").color(p.muted));
+                    ui.add(egui::DragValue::new(&mut self.export_opt.scale).speed(0.01).range(0.000001..=1_000_000.0).max_decimals(6));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Up axis").color(p.muted));
+                    ui.checkbox(&mut self.export_opt.source_z_up, "Model is Z-up (CAD)");
+                    ui.end_row();
+                });
+                ui.label(
+                    egui::RichText::new("The up axis and units are converted for each format, so the model stands upright at the right size after import.")
+                        .size(11.5)
+                        .color(p.faint),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let busy = self.export_rx.is_some();
+                    let btn = egui::Button::new(egui::RichText::new(format!("{}  Export as {}…", ic::DOWNLOAD_SIMPLE, self.export_fmt.ext().to_uppercase())).color(Color32::WHITE).strong())
+                        .fill(theme::ACCENT)
+                        .rounding(egui::Rounding::same(10.0))
+                        .min_size(egui::vec2(180.0, 36.0));
+                    if ui.add_enabled(!busy, btn).clicked() {
+                        go = true;
+                    }
+                    if busy {
+                        ui.spinner();
+                        ui.label("Exporting…");
+                    }
+                });
+            });
+        if !open {
+            self.export_open = false;
+        }
+        if go {
+            self.start_export(ctx);
+        }
+    }
+
+    fn start_export(&mut self, ctx: &egui::Context) {
+        let Some(model) = &self.model else { return };
+        let f = self.export_fmt;
+        let stem = self.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("model").to_string();
+        let mut dlg = rfd::FileDialog::new().set_file_name(format!("{stem}.{}", f.ext())).add_filter(f.title(), &[f.ext()]);
+        if let Some(dir) = self.path.as_ref().and_then(|p| p.parent()) {
+            dlg = dlg.set_directory(dir);
+        }
+        let Some(mut out) = dlg.save_file() else { return };
+        if out.extension().is_none() {
+            out.set_extension(f.ext());
+        }
+        let meshes: Vec<model::Mesh> = model
+            .meshes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.export_visible_only || self.visible.get(*i).copied().unwrap_or(true))
+            .map(|(_, m)| m.clone())
+            .collect();
+        let opt = self.export_opt;
+        let (tx, rx) = mpsc::channel();
+        self.export_rx = Some(rx);
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(move || export::export(&meshes, &out, f, opt))
+                .unwrap_or_else(|_| Err("The exporter crashed.".to_string()));
+            let _ = tx.send(r);
+            ctx2.request_repaint();
+        });
+    }
+
+    fn poll_export(&mut self) {
+        let Some(rx) = &self.export_rx else { return };
+        if let Ok(r) = rx.try_recv() {
+            self.export_rx = None;
+            match r {
+                Ok(rep) => {
+                    let name = rep.files[0].file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                    let extra = if rep.files.len() > 1 { " (+ .mtl)" } else { "" };
+                    self.notice = Some((
+                        format!("Saved {name}{extra}: {} parts, {} triangles", rep.meshes, fmt_int(rep.triangles)),
+                        true,
+                        Instant::now(),
+                    ));
+                    self.export_open = false;
+                }
+                Err(e) => self.notice = Some((e, false, Instant::now())),
+            }
+        }
+    }
+
+    fn notice_toast(&mut self, ctx: &egui::Context) {
+        use theme::icon as ic;
+        let Some((msg, ok, t)) = &self.notice else { return };
+        if t.elapsed().as_secs_f32() > 6.0 {
+            self.notice = None;
+            return;
+        }
+        let p = theme::pal(self.dark);
+        let (msg, ok) = (msg.clone(), *ok);
+        egui::Area::new(egui::Id::new("toast"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 70.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(p.card)
+                    .stroke(egui::Stroke::new(1.0_f32, if ok { theme::OK } else { theme::ERR }))
+                    .rounding(egui::Rounding::same(12.0))
+                    .inner_margin(egui::Margin::symmetric(14.0, 9.0))
+                    .shadow(ctx.style().visuals.popup_shadow)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(if ok { ic::CHECK_CIRCLE } else { ic::WARNING }).size(17.0).color(if ok { theme::OK } else { theme::ERR }));
+                            ui.label(egui::RichText::new(msg).color(p.text));
+                        });
+                    });
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+}
+
+/// Ray / axis-aligned box test (slab method).
+fn ray_hits_box(o: Vec3, d: Vec3, min: Vec3, max: Vec3) -> bool {
+    let inv = Vec3::ONE / d;
+    let t0 = (min - o) * inv;
+    let t1 = (max - o) * inv;
+    let tmin = t0.min(t1).max_element();
+    let tmax = t0.max(t1).min_element();
+    tmax >= tmin.max(0.0)
+}
+
+/// Möller–Trumbore: distance along the ray (in units of `d`), both faces.
+fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let pv = d.cross(e2);
+    let det = e1.dot(pv);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let tv = o - a;
+    let u = tv.dot(pv) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let qv = tv.cross(e1);
+    let v = d.dot(qv) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(qv) * inv;
+    (t > 0.0).then_some(t)
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_loader(ctx, frame);
+        self.poll_export();
         if self.look.request_matcap {
             self.look.request_matcap = false;
             self.load_matcap(frame);
@@ -715,50 +1292,56 @@ impl eframe::App for App {
             self.close_model(ctx, frame);
         }
 
-        let panel_fill = ctx.style().visuals.panel_fill;
-        let edge = ctx.style().visuals.widgets.noninteractive.bg_stroke;
-        let bar = |h: f32, v: f32| {
-            egui::Frame::none()
-                .fill(panel_fill)
-                .stroke(egui::Stroke::new(0.0_f32, edge.color))
-                .inner_margin(egui::Margin::symmetric(h, v))
-        };
-        egui::TopBottomPanel::top("toolbar").frame(bar(12.0, 8.0)).show(ctx, |ui| {
-            self.toolbar(ui, ctx);
-        });
-        if self.model.is_some() {
-            egui::SidePanel::left("meshes")
-                .default_width(230.0)
-                .frame(bar(12.0, 12.0))
-                .show(ctx, |ui| self.mesh_panel(ui));
-            egui::SidePanel::right("details")
-                .default_width(280.0)
-                .frame(bar(12.0, 12.0))
-                .show(ctx, |ui| self.details_panel(ui));
-        }
-        egui::TopBottomPanel::bottom("status").frame(bar(14.0, 6.0)).show(ctx, |ui| {
+        let p = theme::pal(self.dark);
+        let bar = |h: f32, v: f32| egui::Frame::none().fill(p.panel).inner_margin(egui::Margin::symmetric(h, v));
+        egui::TopBottomPanel::top("toolbar")
+            .frame(bar(12.0, 8.0).stroke(egui::Stroke::new(1.0_f32, p.line)))
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                self.toolbar(ui, ctx);
+            });
+        egui::TopBottomPanel::bottom("status").frame(bar(14.0, 5.0)).show(ctx, |ui| {
+            use theme::icon as ic;
             ui.horizontal(|ui| {
                 if self.loading {
                     ui.spinner();
-                    ui.label("Loading…");
+                    ui.label(egui::RichText::new("Loading…").color(p.muted));
                 } else if let Some(e) = &self.error {
-                    ui.colored_label(Color32::from_rgb(235, 100, 100), e);
+                    ui.label(egui::RichText::new(format!("{}  {e}", ic::WARNING)).color(theme::ERR));
                 } else if let Some(e) = &self.gl_error {
-                    ui.colored_label(Color32::from_rgb(235, 100, 100), e);
-                } else if let Some(p) = &self.path {
-                    ui.weak(p.display().to_string());
+                    ui.label(egui::RichText::new(format!("{}  {e}", ic::WARNING)).color(theme::ERR));
+                } else if let Some(path) = &self.path {
+                    ui.label(egui::RichText::new(format!("{}  {}", ic::CHECK_CIRCLE, path.display())).size(12.5).color(p.muted));
                 } else {
-                    ui.weak("Ready. Works fully offline.");
+                    ui.label(egui::RichText::new(format!("{}  Ready", ic::CHECK_CIRCLE)).size(12.5).color(p.muted));
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0).color(p.faint));
+                    ui.label(egui::RichText::new(format!("{}  Offline", ic::WIFI_SLASH)).size(12.0).color(p.faint));
+                });
             });
         });
+        if self.model.is_some() {
+            egui::SidePanel::left("meshes")
+                .default_width(250.0)
+                .width_range(180.0..=460.0)
+                .frame(bar(10.0, 12.0))
+                .show(ctx, |ui| self.mesh_panel(ui));
+            egui::SidePanel::right("details")
+                .default_width(300.0)
+                .width_range(240.0..=480.0)
+                .frame(bar(10.0, 12.0))
+                .show(ctx, |ui| self.details_panel(ui, ctx));
+        }
         egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| self.viewport(ui, ctx));
+        self.export_window(ctx);
+        self.notice_toast(ctx);
 
         if !ctx.input(|i| i.raw.hovered_files.is_empty()) {
             let r = ctx.screen_rect();
-            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
-            p.rect_filled(r, 0.0, Color32::from_black_alpha(160));
-            p.text(r.center(), egui::Align2::CENTER_CENTER, "Drop to open", egui::FontId::proportional(32.0), Color32::WHITE);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
+            painter.rect_filled(r, 0.0, Color32::from_black_alpha(160));
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, format!("{}  Drop to open", theme::icon::UPLOAD_SIMPLE), egui::FontId::proportional(32.0), Color32::WHITE);
         }
     }
 
@@ -784,7 +1367,8 @@ fn fmt_int(n: usize) -> String {
 }
 
 fn fmt_f(v: f64) -> String {
-    let s = format!("{:.2}", v);
+    // Small values (models in metres) get more decimals so they don't read as 0.00.
+    let s = if v != 0.0 && v.abs() < 1.0 { format!("{:.4}", v) } else { format!("{:.2}", v) };
     let (int, frac) = s.split_once('.').unwrap_or((&s, "00"));
     let neg = int.starts_with('-');
     let digits = int.trim_start_matches('-');

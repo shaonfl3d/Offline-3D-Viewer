@@ -1,6 +1,6 @@
 [package]
 name = "viewer3d"
-version = "3.0.1"
+version = "3.1.0"
 edition = "2021"
 description = "Offline 3D Model Viewer (like an image viewer, but for 3D files)"
 
@@ -17,6 +17,7 @@ roxmltree = "0.20"
 serde_json = "1"
 fbxcel-dom = "0.0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+egui-phosphor = "0.7.3"
 
 # CAD formats (STEP, IGES, BREP, FCStd): small C++ shim around OpenCASCADE, see cad-sys/
 cad-sys = { path = "cad-sys", optional = true }

@@ -1,67 +1,102 @@
-//! Modern look for the app UI (dark and light).
+//! Look of the app UI (dark and light), icon font and the colour palette used by custom widgets.
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke, TextStyle};
 
-pub const ACCENT: Color32 = Color32::from_rgb(79, 124, 255);
+pub use egui_phosphor::regular as icon;
 
-/// Uses the system Segoe UI font when available (Windows); otherwise egui's default font.
+pub const ACCENT: Color32 = Color32::from_rgb(92, 124, 250);
+pub const OK: Color32 = Color32::from_rgb(64, 192, 140);
+pub const ERR: Color32 = Color32::from_rgb(240, 98, 98);
+
+/// Colours for custom-drawn parts of the UI.
+#[derive(Clone, Copy)]
+pub struct Pal {
+    pub panel: Color32,
+    pub card: Color32,
+    pub card_hi: Color32,
+    pub line: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub faint: Color32,
+    pub view_top: Color32,
+    pub view_bottom: Color32,
+    pub accent_soft: Color32,
+}
+
+pub fn pal(dark: bool) -> Pal {
+    if dark {
+        Pal {
+            panel: Color32::from_rgb(19, 21, 27),
+            card: Color32::from_rgb(28, 31, 39),
+            card_hi: Color32::from_rgb(38, 42, 53),
+            line: Color32::from_rgb(40, 44, 55),
+            text: Color32::from_rgb(230, 233, 241),
+            muted: Color32::from_rgb(140, 147, 166),
+            faint: Color32::from_rgb(96, 102, 120),
+            view_top: Color32::from_rgb(44, 49, 62),
+            view_bottom: Color32::from_rgb(20, 22, 28),
+            accent_soft: Color32::from_rgba_unmultiplied(92, 124, 250, 46),
+        }
+    } else {
+        Pal {
+            panel: Color32::from_rgb(246, 247, 250),
+            card: Color32::WHITE,
+            card_hi: Color32::from_rgb(236, 239, 246),
+            line: Color32::from_rgb(222, 226, 235),
+            text: Color32::from_rgb(24, 27, 36),
+            muted: Color32::from_rgb(102, 110, 128),
+            faint: Color32::from_rgb(150, 156, 172),
+            view_top: Color32::from_rgb(250, 251, 253),
+            view_bottom: Color32::from_rgb(214, 220, 232),
+            accent_soft: Color32::from_rgba_unmultiplied(92, 124, 250, 36),
+        }
+    }
+}
+
+/// Segoe UI on Windows (falls back to egui's font elsewhere) plus the Phosphor icon font.
 pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        let mut fonts = FontDefinitions::default();
         fonts.font_data.insert("segoe".to_owned(), FontData::from_owned(bytes));
         if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
             list.insert(0, "segoe".to_owned());
         }
-        ctx.set_fonts(fonts);
     }
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
 }
 
 pub fn apply(ctx: &egui::Context, dark: bool) {
+    let p = pal(dark);
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    let (panel, widget, hover, text, line, deep) = if dark {
-        (
-            Color32::from_rgb(24, 26, 32),
-            Color32::from_rgb(40, 43, 52),
-            Color32::from_rgb(55, 60, 74),
-            Color32::from_rgb(226, 229, 236),
-            Color32::from_rgb(48, 52, 62),
-            Color32::from_rgb(16, 17, 22),
-        )
-    } else {
-        (
-            Color32::from_rgb(247, 248, 250),
-            Color32::from_rgb(234, 237, 243),
-            Color32::from_rgb(221, 226, 236),
-            Color32::from_rgb(30, 33, 40),
-            Color32::from_rgb(214, 218, 226),
-            Color32::WHITE,
-        )
-    };
     let r = Rounding::same(8.0);
-    v.panel_fill = panel;
-    v.window_fill = panel;
-    v.extreme_bg_color = deep;
-    v.faint_bg_color = widget;
-    v.window_rounding = Rounding::same(12.0);
+    v.panel_fill = p.panel;
+    v.window_fill = p.card;
+    v.extreme_bg_color = if dark { Color32::from_rgb(14, 15, 20) } else { Color32::WHITE };
+    v.faint_bg_color = p.card;
+    v.window_rounding = Rounding::same(14.0);
     v.menu_rounding = Rounding::same(10.0);
-    v.window_stroke = Stroke::new(1.0_f32, line);
+    v.window_stroke = Stroke::new(1.0_f32, p.line);
+    v.window_shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 10.0), blur: 30.0, spread: 0.0, color: Color32::from_black_alpha(if dark { 140 } else { 50 }) };
+    v.popup_shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(if dark { 120 } else { 40 }) };
 
-    v.widgets.noninteractive.bg_fill = panel;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text);
+    v.widgets.noninteractive.bg_fill = p.panel;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.line);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     v.widgets.noninteractive.rounding = r;
 
-    v.widgets.inactive.bg_fill = widget;
-    v.widgets.inactive.weak_bg_fill = widget;
+    v.widgets.inactive.bg_fill = p.card_hi;
+    v.widgets.inactive.weak_bg_fill = p.card_hi;
     // A thin outline keeps empty checkboxes and quiet buttons visible in both themes.
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, line);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.line);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
     v.widgets.inactive.rounding = r;
 
+    let hover = if dark { Color32::from_rgb(50, 56, 72) } else { Color32::from_rgb(226, 231, 242) };
     v.widgets.hovered.bg_fill = hover;
     v.widgets.hovered.weak_bg_fill = hover;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, text);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
     v.widgets.hovered.rounding = r;
 
     v.widgets.active.bg_fill = ACCENT;
@@ -81,12 +116,12 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     ctx.style_mut(|s| {
         s.visuals = v;
         s.spacing.item_spacing = egui::vec2(8.0, 7.0);
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        s.spacing.button_padding = egui::vec2(10.0, 6.0);
         s.spacing.interact_size.y = 30.0;
-        s.spacing.slider_width = 150.0;
-        s.text_styles.insert(TextStyle::Heading, FontId::new(20.0, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Body, FontId::new(14.5, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Button, FontId::new(14.5, FontFamily::Proportional));
+        s.spacing.slider_width = 140.0;
+        s.text_styles.insert(TextStyle::Heading, FontId::new(19.0, FontFamily::Proportional));
+        s.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+        s.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
         s.text_styles.insert(TextStyle::Small, FontId::new(12.0, FontFamily::Proportional));
     });
 }

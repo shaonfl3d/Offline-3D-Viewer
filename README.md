@@ -4,8 +4,9 @@
 
 # 3D Viewer
 
-**A fast, fully offline 3D model viewer for Windows and Linux.**
+**A fast, fully offline 3D model viewer and converter for Windows and Linux.**
 Open a 3D file the way you open a JPG: double-click, drag and drop, or "Open with".
+Then convert it to OBJ, FBX, GLB, STL or PLY for 3ds Max, Maya, Cinema 4D, Blender and more.
 
 [![Release](https://github.com/shaonfl3d/Offline-3D-Viewer/actions/workflows/release.yml/badge.svg)](https://github.com/shaonfl3d/Offline-3D-Viewer/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/shaonfl3d/Offline-3D-Viewer?label=download)](https://github.com/shaonfl3d/Offline-3D-Viewer/releases/latest)
@@ -16,11 +17,20 @@ Developed by **Azizul Haque Shaon**
 
 </div>
 
+<img src="docs/select.png" alt="3D Viewer: click a part in the 3D view to select it">
+<img src="docs/convert.png" alt="Export / Convert to OBJ, FBX, GLB, STL or PLY">
+<img src="docs/home.png" alt="Home screen">
+
+<details>
+<summary>Screenshots of version 3.0</summary>
+
 <img width="1365" height="853" alt="image" src="https://github.com/user-attachments/assets/d1993821-fe80-440e-a13e-24361f5de979" />
 <img width="1925" height="1053" alt="3D Viewer with a model open" src="https://github.com/user-attachments/assets/2aa1ae90-c3a4-47d4-b93c-c3537cc8982f" />
 <img width="1928" height="1045" alt="Shaders and lighting" src="https://github.com/user-attachments/assets/6d35b816-f57a-44dd-9bce-55419d4f1a5f" />
 <img width="1934" height="1055" alt="Mesh list and details" src="https://github.com/user-attachments/assets/65a4f956-929d-4c17-bd5f-4f96783ef6f8" />
 <img width="1927" height="1050" alt="Wireframe view" src="https://github.com/user-attachments/assets/01f9f0fa-ed78-47dd-8ec0-64f04db306de" />
+
+</details>
 
 ## ⬇️ Download
 
@@ -45,7 +55,33 @@ It needs a graphics card with OpenGL 3.3, which any PC or laptop from the last ~
 | Mesh | `STL` `OBJ` `PLY` `OFF` `GLTF` `GLB` `3MF` `AMF` `DAE` `WRL` `3DS` `BIM` `FBX` |
 | CAD | `STEP` / `STP` `IGES` / `IGS` `BREP` / `BRP` `FCSTD` (FreeCAD) |
 
-`IFC` and `3DM` are planned.
+**Converts to:** `OBJ` `FBX` `GLB` `STL` `PLY`
+
+`IFC` and `3DM` are planned. Native `.max`, `.c4d`, `.mb` and `.blend` files are closed formats that only
+their own programs can read or write; use OBJ, FBX or GLB to move models between them (see below).
+
+## 🔄 Converter
+
+**Export** (toolbar, `Ctrl + E`) or **Convert a file** on the home screen saves the model in another format:
+
+| Format | Use it for |
+|---|---|
+| **FBX** | 3ds Max, Maya, Cinema 4D, Unity, Unreal (parts and colours) |
+| **OBJ** (+ .mtl) | Every 3D program, incl. ZBrush (parts and colours) |
+| **GLB** (glTF) | Blender, web, Unity, Unreal, Windows 3D Viewer (one compact file) |
+| **STL** | 3D printing and slicers |
+| **PLY** | Scanning tools such as MeshLab (vertex colours) |
+
+Example: a client sends a **STEP** file. Open it here, export **FBX**, and open that in Cinema 4D or 3ds Max.
+
+* Parts keep their names and colours (FBX, OBJ, GLB).
+* The up axis is converted per format, so the model stands upright after import (CAD files are Z-up,
+  FBX / OBJ / GLB are Y-up).
+* Units: choose the model's units (mm, cm, m, in). FBX records them and GLB is written in metres, so the
+  model arrives at its real size. An extra scale factor is available.
+* Export only the visible parts, or all of them.
+* Checked by importing the converted files into Blender: all formats open upright, with the right part
+  names, colours, triangle counts and size.
 
 ## 🌟 Features
 
@@ -60,7 +96,9 @@ It needs a graphics card with OpenGL 3.3, which any PC or laptop from the last ~
   * **Solid, Solid + edges and Wireframe** views to check topology and density.
 * **💡 Lighting:** direction, height, intensity, ambient and colour, with "Light follows camera".
   Hold `Shift + left-drag` in the view to rotate the light around the model.
-* **🌳 Mesh list:** show, hide and select each part of a model or assembly.
+* **🌳 Parts list:** search, show, hide and select each part of a model or assembly.
+* **🖱️ Click to select:** click a part in the 3D view; it is highlighted, picked in the parts list and its
+  details are shown. Click empty space to deselect.
 * **📊 Model details:** vertices, triangles, size X / Y / Z, volume, surface area, file size, load time and materials,
   for the whole model or for the selected part.
 * **🖼️ Presentation:** custom background colour and one-click **Save image** (PNG).
@@ -70,6 +108,7 @@ It needs a graphics card with OpenGL 3.3, which any PC or laptop from the last ~
 
 | Action | Input |
 |---|---|
+| Select a part | Click it in the 3D view |
 | Orbit | Left-drag |
 | Rotate light | Shift + left-drag |
 | Pan | Right-drag or middle-drag |
@@ -77,6 +116,7 @@ It needs a graphics card with OpenGL 3.3, which any PC or laptop from the last ~
 | Fit to view | `F` or double-click |
 | Solid / edges / wireframe | `W` |
 | Open file | `Ctrl + O` |
+| Export / convert | `Ctrl + E` |
 | Close model | `Esc` or `Ctrl + W` |
 
 ## 🧑‍💻 Build from source
