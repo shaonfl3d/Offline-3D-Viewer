@@ -17,6 +17,7 @@ Developed by **Azizul Haque Shaon**
 
 </div>
 
+<img src="docs/lighting.png" alt="Lighting themes and the light rotation dial, with a textured USDZ model">
 <img src="docs/select.png" alt="3D Viewer: click a part in the 3D view to select it">
 <img src="docs/convert.png" alt="Export / Convert to OBJ, FBX, GLB, STL or PLY">
 <img src="docs/home.png" alt="Home screen">
@@ -53,9 +54,14 @@ It needs a graphics card with OpenGL 3.3, which any PC or laptop from the last ~
 | Kind | Formats |
 |---|---|
 | Mesh | `STL` `OBJ` `PLY` `OFF` `GLTF` `GLB` `3MF` `AMF` `DAE` `WRL` `3DS` `BIM` `FBX` |
+| USD (Pixar / Apple) | `USD` `USDA` `USDC` `USDZ` |
 | CAD | `STEP` / `STP` `IGES` / `IGS` `BREP` / `BRP` `FCSTD` (FreeCAD) |
 
 **Converts to:** `OBJ` `FBX` `GLB` `STL` `PLY`
+
+**Textures** are shown for FBX (embedded or next to the file), OBJ (`.mtl` `map_Kd`), GLB / glTF and USD / USDZ.
+Images are found next to the model, in a `textures` (or similar) folder, or inside the file. The Info tab
+lists the textures and any that could not be found.
 
 `IFC` and `3DM` are planned. Native `.max`, `.c4d`, `.mb` and `.blend` files are closed formats that only
 their own programs can read or write; use OBJ, FBX or GLB to move models between them (see below).
@@ -74,7 +80,8 @@ their own programs can read or write; use OBJ, FBX or GLB to move models between
 
 Example: a client sends a **STEP** file. Open it here, export **FBX**, and open that in Cinema 4D or 3ds Max.
 
-* Parts keep their names and colours (FBX, OBJ, GLB).
+* Parts keep their names, colours and textures (FBX, OBJ, GLB). OBJ and FBX get the images as PNG files next
+  to the model (FBX also embeds them); GLB packs them inside.
 * The up axis is converted per format, so the model stands upright after import (CAD files are Z-up,
   FBX / OBJ / GLB are Y-up).
 * Units: choose the model's units (mm, cm, m, in). FBX records them and GLB is written in metres, so the
@@ -94,15 +101,20 @@ Example: a client sends a **STEP** file. Open it here, export **FBX**, and open 
   * **Matcap:** 6 built-in matcaps (Clay, Chrome, Gold, Red ceramic, Jade, Pearl), or load your own image.
   * **Normals** and **Unlit:** inspect surface orientation and flat colour.
   * **Solid, Solid + edges and Wireframe** views to check topology and density.
-* **💡 Lighting:** direction, height, intensity, ambient and colour, with "Light follows camera".
+* **🖼️ Textures:** models show their textures (FBX, OBJ, GLB / glTF, USD / USDZ). Turn them off with `T`
+  or the image button in the toolbar.
+* **💡 Lighting tab:** 9 lighting themes with live previews (Studio, Daylight, Sunset, Night, Soft box,
+  Dramatic, Warm room, Cool steel, Neutral grey), a **light rotation dial** (around = direction, towards the
+  centre = higher), intensity, ambient and colour. **Save / Load** your settings to a file.
   Hold `Shift + left-drag` in the view to rotate the light around the model.
+* **🗂️ Right panel tabs:** Info (model, selected part, file, materials, textures), Lighting and Shading.
 * **🌳 Parts list:** search, show, hide and select each part of a model or assembly.
 * **🖱️ Click to select:** click a part in the 3D view; it is highlighted, picked in the parts list and its
   details are shown. Click empty space to deselect.
 * **📊 Model details:** vertices, triangles, size X / Y / Z, volume, surface area, file size, load time and materials,
   for the whole model or for the selected part.
 * **🖼️ Presentation:** custom background colour and one-click **Save image** (PNG).
-* **🔄 Z-up toggle** for models exported from Z-up software.
+* **🔄 Z-up button** in the toolbar (`Z`) for models exported from Z-up software.
 
 ## 🛠️ Controls
 
@@ -115,6 +127,8 @@ Example: a client sends a **STEP** file. Open it here, export **FBX**, and open 
 | Zoom | Mouse wheel |
 | Fit to view | `F` or double-click |
 | Solid / edges / wireframe | `W` |
+| Z-up model on / off | `Z` |
+| Textures on / off | `T` |
 | Open file | `Ctrl + O` |
 | Export / convert | `Ctrl + E` |
 | Close model | `Esc` or `Ctrl + W` |
@@ -149,6 +163,8 @@ package on GitHub's servers. Push a tag such as `v1.0.1` and the files appear in
 ## 📄 Licences
 
 3D Viewer's own code is licensed under the [MIT License](LICENSE).
+
+USD files are read with [openusd](https://github.com/mxpv/openusd) (MIT), a pure-Rust USD library.
 
 The CAD support uses [Open CASCADE Technology](https://dev.opencascade.org) 7.8.1, licensed under the
 GNU LGPL 2.1 with an additional exception (<https://dev.opencascade.org/resources/licensing>).
