@@ -425,6 +425,34 @@ mod textured {
         }
     }
 
+    /// A 30 % opaque glass box around a red cube, plus a solid material only *named* glass.
+    #[test]
+    fn glass_is_see_through() {
+        for f in ["glass.fbx", "glass.obj", "glass.glb", "glass.usda"] {
+            let m = sample(f);
+            let o = |n: &str| find(&m, n).opacity;
+            assert!((o("GlassBox") - 0.3).abs() < 0.02, "{f}: GlassBox {}", o("GlassBox"));
+            assert_eq!(o("RedCore"), 1.0, "{f}");
+            assert_eq!(o("NamedWindow"), crate::model::GLASS_OPACITY, "{f}");
+        }
+        // Converting keeps it.
+        use crate::export::{export, Format, Options};
+        let dir = std::env::temp_dir().join(format!("viewer3d_glass_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = sample("glass.fbx");
+        for f in [Format::Obj, Format::Fbx, Format::Glb] {
+            let out = dir.join(format!("g.{}", f.ext()));
+            export(&m.meshes, &m.textures, &out, f, Options::default()).unwrap();
+            let back = load(&out).unwrap();
+            let o = find(&back, "GlassBox").opacity;
+            assert!((o - 0.3).abs() < 0.02, "{f:?}: {o}");
+            assert_eq!(find(&back, "RedCore").opacity, 1.0, "{f:?}");
+        }
+        if std::env::var_os("VIEWER3D_KEEP").is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn fbx_two_materials_become_two_parts() {
         let m = sample("embed.fbx");

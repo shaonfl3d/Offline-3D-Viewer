@@ -99,6 +99,9 @@ Example: a client sends a **STEP** file. Open it here, export **FBX**, and open 
   * **Solid, Solid + edges and Wireframe** views to check topology and density.
 * **🖼️ Textures:** models show their textures (FBX, OBJ, GLB / glTF, USD / USDZ). Turn them off with `T`
   or the image button in the toolbar.
+* **🪟 See-through glass:** transparent materials (FBX opacity, OBJ `d` / `Tr`, glTF alpha blend, USD opacity)
+  are drawn see-through, and so are materials named "glass". Turn it off in the Shading tab. Converted files
+  keep the transparency.
 * **💡 Lighting tab:** 9 lighting themes with live previews (Studio, Daylight, Sunset, Night, Soft box,
   Dramatic, Warm room, Cool steel, Neutral grey), a **light rotation dial** (around = direction, towards the
   centre = higher), intensity, ambient and colour. **Save / Load** your settings to a file.

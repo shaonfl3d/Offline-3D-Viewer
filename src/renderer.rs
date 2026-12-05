@@ -46,6 +46,7 @@ uniform float u_spec;
 uniform float u_gloss;
 uniform int u_override;
 uniform vec3 u_ocol;
+uniform float u_alpha;    // material opacity (1 = solid)
 out vec4 frag;
 
 vec3 env(vec3 r) {
@@ -77,9 +78,14 @@ void main() {
     vec3 n = (u_flat == 1) ? normalize(cross(dFdx(v_pos), dFdy(v_pos))) : normalize(v_nrm);
     n = faceforward(n, v_pos, n);
     vec3 base = v_col;
+    float alpha = u_alpha;
     if (u_has_base == 1) {
         vec4 t = texture(u_base, v_uv);
-        if (t.a < 0.5) discard;          // cut-out textures (leaves, wings, decals)
+        if (u_alpha >= 1.0) {
+            if (t.a < 0.5) discard;      // cut-out textures (leaves, wings, decals)
+        } else {
+            alpha *= t.a;                // see-through material: the image's alpha blends too
+        }
         base *= t.rgb;
     }
     if (u_override == 1) base = u_ocol;
@@ -114,7 +120,12 @@ void main() {
         col = base;
     }
     col = mix(col, u_tint, 0.35 * float(u_tint.x >= 0.0));
-    frag = vec4(clamp(col, 0.0, 1.0), 1.0);
+    if (alpha < 1.0) {
+        // Glass: more opaque (reflective) at grazing angles, like real glass.
+        float fres = pow(1.0 - abs(dot(n, V)), 3.0);
+        alpha = clamp(mix(alpha, 1.0, fres * 0.7), 0.0, 1.0);
+    }
+    frag = vec4(clamp(col, 0.0, 1.0), alpha);
 }
 "#;
 
@@ -125,6 +136,10 @@ struct GpuMesh {
     count: i32,
     /// Index into `Renderer::textures`.
     tex: Option<usize>,
+    /// Material opacity (1 = solid).
+    alpha: f32,
+    /// Centre of the bounds (model space), to sort see-through parts back to front.
+    center: glam::Vec3,
 }
 
 pub struct Renderer {
@@ -162,6 +177,8 @@ pub struct DrawParams {
     pub selected: Option<usize>,
     /// Show base-colour textures.
     pub textures: bool,
+    /// Draw see-through materials (glass) transparent.
+    pub transparency: bool,
 }
 
 fn as_bytes<T>(v: &[T]) -> &[u8] {
@@ -312,7 +329,9 @@ impl Renderer {
                 }
                 gl.bind_vertex_array(None);
                 let tex = mesh.texture.filter(|&t| has_uv && t < self.textures.len());
-                self.meshes.push(GpuMesh { vao, vbo, ebo, count: mesh.indices.len() as i32, tex });
+                let center = crate::model::mesh_bounds(mesh).map(|b| (b.min + b.max) * 0.5).unwrap_or(glam::Vec3::ZERO);
+                let alpha = mesh.opacity.clamp(0.0, 1.0);
+                self.meshes.push(GpuMesh { vao, vbo, ebo, count: mesh.indices.len() as i32, tex, alpha, center });
             }
         }
     }
@@ -353,11 +372,33 @@ impl Renderer {
 
             let u_has_base = loc("u_has_base");
             gl.uniform_1_i32(loc("u_base").as_ref(), 1);
+            let u_alpha = loc("u_alpha");
+            // Opaque parts first, then see-through ones from back to front with blending.
+            let see_through = |m: &GpuMesh| p.transparency && m.alpha < 0.999 && p.mode != 1;
+            let mut order: Vec<usize> = (0..self.meshes.len()).filter(|&i| !see_through(&self.meshes[i])).collect();
+            let mut glass: Vec<(f32, usize)> = (0..self.meshes.len())
+                .filter(|&i| see_through(&self.meshes[i]))
+                .map(|i| (p.view_model.transform_point3(self.meshes[i].center).z, i))
+                .collect();
+            glass.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let first_glass = order.len();
+            order.extend(glass.iter().map(|g| g.1));
             let draw_all = |wire: bool| {
-                for (i, m) in self.meshes.iter().enumerate() {
+                for (k, &i) in order.iter().enumerate() {
+                    let m = &self.meshes[i];
                     if !p.visible.get(i).copied().unwrap_or(true) {
                         continue;
                     }
+                    let blend = !wire && k >= first_glass;
+                    if blend {
+                        gl.enable(glow::BLEND);
+                        gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                        gl.depth_mask(false);
+                    } else {
+                        gl.disable(glow::BLEND);
+                        gl.depth_mask(true);
+                    }
+                    gl.uniform_1_f32(u_alpha.as_ref(), if blend { m.alpha } else { 1.0 });
                     gl.uniform_1_i32(u_wire.as_ref(), wire as i32);
                     let sel = p.selected == Some(i);
                     if wire {
@@ -378,6 +419,8 @@ impl Renderer {
                     gl.bind_vertex_array(Some(m.vao));
                     gl.draw_elements(glow::TRIANGLES, m.count, glow::UNSIGNED_INT, 0);
                 }
+                gl.disable(glow::BLEND);
+                gl.depth_mask(true);
             };
 
             match p.mode {

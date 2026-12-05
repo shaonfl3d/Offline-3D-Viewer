@@ -176,8 +176,19 @@ impl Layer {
 }
 
 /// Diffuse colour and texture of a material.
-fn material_look(mat: &ObjectHandle, base: &Path, cache: &mut TextureCache, model: &mut Model) -> ([f32; 3], Option<usize>) {
+/// Opacity of an FBX material: "Opacity" (3ds Max, Blender) or 1 - TransparencyFactor x TransparentColor.
+fn material_opacity(node: &NodeHandle) -> f32 {
+    if let Some(o) = prop_num(node, "Opacity") {
+        return (o as f32).clamp(0.0, 1.0);
+    }
+    let f = prop_num(node, "TransparencyFactor").unwrap_or(0.0) as f32;
+    let c = prop_vec3(node, "TransparentColor").map(|c| (c.x + c.y + c.z) / 3.0).unwrap_or(1.0);
+    (1.0 - f * c).clamp(0.0, 1.0)
+}
+
+fn material_look(mat: &ObjectHandle, base: &Path, cache: &mut TextureCache, model: &mut Model) -> ([f32; 3], Option<usize>, f32) {
     let node = mat.node();
+    let opacity = material_opacity(&node);
     let mut color = [0.8, 0.8, 0.8];
     if let Some(c) = prop_vec3(&node, "DiffuseColor").or_else(|| prop_vec3(&node, "Diffuse")) {
         let f = prop_num(&node, "DiffuseFactor").unwrap_or(1.0) as f32;
@@ -195,7 +206,7 @@ fn material_look(mat: &ObjectHandle, base: &Path, cache: &mut TextureCache, mode
         .iter()
         .find(|(l, _)| l == "DiffuseColor" || l == "Diffuse" || l == "BaseColor" || l == "base_color_map")
         .or_else(|| all.iter().find(|(l, _)| !l.to_lowercase().contains("normal") && !l.to_lowercase().contains("bump")));
-    let Some((_, tex)) = pick else { return (color, None) };
+    let Some((_, tex)) = pick else { return (color, None, opacity) };
     let tex_node = tex.node();
     let rel = child_attr(&tex_node, "RelativeFilename").and_then(string).unwrap_or("").to_string();
     let abs = child_attr(&tex_node, "FileName").and_then(string).unwrap_or("").to_string();
@@ -222,7 +233,7 @@ fn material_look(mat: &ObjectHandle, base: &Path, cache: &mut TextureCache, mode
     if idx.is_some() {
         color = [1.0, 1.0, 1.0]; // the texture carries the colour
     }
-    (color, idx)
+    (color, idx, opacity)
 }
 
 pub fn load(path: &Path) -> Result<Model, String> {
@@ -234,7 +245,7 @@ pub fn load(path: &Path) -> Result<Model, String> {
     let base = path.parent().unwrap_or(Path::new("."));
     let mut out = Model::default();
     let mut cache = TextureCache::default();
-    let mut mat_cache: HashMap<i64, ([f32; 3], Option<usize>, String)> = HashMap::new();
+    let mut mat_cache: HashMap<i64, ([f32; 3], Option<usize>, String, f32)> = HashMap::new();
 
     for (n, obj) in doc.objects().enumerate() {
         let TypedObjectHandle::Geometry(TypedGeometryHandle::Mesh(mesh)) = obj.get_typed() else {
@@ -259,7 +270,7 @@ pub fn load(path: &Path) -> Result<Model, String> {
         };
 
         // Materials in model order (polygon material indices refer to this list).
-        let mats: Vec<([f32; 3], Option<usize>, String)> = model_h
+        let mats: Vec<([f32; 3], Option<usize>, String, f32)> = model_h
             .as_ref()
             .map(|m| {
                 m.materials()
@@ -268,8 +279,8 @@ pub fn load(path: &Path) -> Result<Model, String> {
                         if let Some(v) = mat_cache.get(&id) {
                             return v.clone();
                         }
-                        let (c, t) = material_look(&mat, base, &mut cache, &mut out);
-                        let v = (c, t, mat.name().unwrap_or("material").to_string());
+                        let (c, t, o) = material_look(&mat, base, &mut cache, &mut out);
+                        let v = (c, t, mat.name().unwrap_or("material").to_string(), o);
                         mat_cache.insert(id, v.clone());
                         v
                     })
@@ -340,9 +351,10 @@ pub fn load(path: &Path) -> Result<Model, String> {
         let multi = parts.len() > 1;
         for (mid, part) in parts {
             let mut m = part.mesh;
-            if let Some((color, tex, mname)) = usize::try_from(mid).ok().and_then(|i| mats.get(i)) {
+            if let Some((color, tex, mname, opacity)) = usize::try_from(mid).ok().and_then(|i| mats.get(i)) {
                 m.color = *color;
                 m.texture = *tex;
+                m.opacity = *opacity;
                 m.material = Some(mname.clone());
                 if multi {
                     m.name = format!("{} [{}]", name, mname);

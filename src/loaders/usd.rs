@@ -99,6 +99,7 @@ struct Look {
     texture: Option<usize>,
     /// Name of the primvar the texture reads its coordinates from.
     st: Option<String>,
+    opacity: Option<f32>,
 }
 
 struct Ctx<'a> {
@@ -139,6 +140,7 @@ impl Ctx<'_> {
             .iter()
             .find_map(|o| source(material, o));
         if let Some(shader) = surface {
+            look.opacity = get::<f32>(&shader, "inputs:opacity").filter(|o| *o < 1.0);
             let input = "inputs:diffuseColor";
             if let Some(tex) = source(&shader, input) {
                 if let Some(file) = get::<sdf::AssetPath>(&tex, "inputs:file") {
@@ -417,6 +419,7 @@ pub fn load(path: &Path) -> R<Model> {
             let look = bound_material(&prim).map(|m| cx.look(&mut model, &m)).unwrap_or_default();
             let mut out = Mesh::new(prim.path().name().unwrap_or(&ty).to_string());
             out.material = look.name.clone();
+            out.opacity = look.opacity.unwrap_or(1.0);
             out.positions = sh.p;
             out.normals = sh.n;
             out.indices = sh.i;
@@ -514,6 +517,7 @@ pub fn load(path: &Path) -> R<Model> {
             };
             let mut out = Mesh::new(label);
             out.material = look.name.clone();
+            out.opacity = look.opacity.unwrap_or(1.0);
             let mut verts: HashMap<(u32, [u32; 2], [u32; 3]), u32> = HashMap::new();
             let mut col_sum = [0.0f32; 3];
             let mut col_n = 0usize;

@@ -88,6 +88,8 @@ struct App {
     textures_on: bool,
     /// Right panel tab: 0 = info, 1 = lighting, 2 = shading.
     tab: u8,
+    /// Draw glass / see-through materials transparent.
+    transparency_on: bool,
 }
 
 impl App {
@@ -141,6 +143,7 @@ impl App {
             notice: None,
             textures_on: true,
             tab: 0,
+            transparency_on: true,
         };
         if let Some(p) = initial {
             app.start_load(&cc.egui_ctx, p);
@@ -889,6 +892,9 @@ impl App {
             Self::card_title(ui, ic::SLIDERS, "Display");
             let has_tex = self.model.as_ref().is_some_and(|m| !m.textures.is_empty());
             ui.add_enabled(has_tex, egui::Checkbox::new(&mut self.textures_on, "Show textures  (T)"));
+            let has_glass = self.model.as_ref().is_some_and(|m| m.meshes.iter().any(|x| x.opacity < 1.0));
+            ui.add_enabled(has_glass, egui::Checkbox::new(&mut self.transparency_on, "See-through glass"))
+                .on_hover_text("Glass and other transparent materials are drawn see-through");
             ui.checkbox(&mut self.flat, "Flat shading");
             if ui.checkbox(&mut self.z_up, "Z-up model  (Z)").changed() {
                 self.z_up_auto = false;
@@ -1064,6 +1070,7 @@ impl App {
             selected: self.selected,
             style: self.look.style(view),
             textures: self.textures_on,
+            transparency: self.transparency_on,
         };
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(r) = renderer.lock() {
@@ -1131,13 +1138,6 @@ impl App {
     fn empty_state(&mut self, ui: &mut egui::Ui, rect: egui::Rect, ctx: &egui::Context) {
         use theme::icon as ic;
         let p = theme::pal(self.dark);
-        ui.painter().text(
-            rect.center_bottom() + egui::vec2(0.0, -14.0),
-            egui::Align2::CENTER_BOTTOM,
-            format!("Developed by Azizul Haque Shaon   ·   v{}", env!("CARGO_PKG_VERSION")),
-            egui::FontId::proportional(12.5),
-            p.faint,
-        );
 
         let card_w = 620.0_f32.min((rect.width() - 48.0).max(280.0));
         let card_h = 520.0_f32.min((rect.height() - 60.0).max(300.0));
@@ -1194,20 +1194,42 @@ impl App {
             }
 
             ui.add_space(18.0);
+            // Format chips: measured, packed into rows that fit, each row centred.
             let chips = |ui: &mut egui::Ui, title: &str, items: &[&str]| {
                 ui.label(egui::RichText::new(title).size(11.0).color(p.faint));
                 ui.add_space(2.0);
-                let w: f32 = items.iter().map(|e| e.len() as f32 * 7.6 + 22.0).sum::<f32>() + (items.len() as f32 - 1.0) * 5.0;
-                ui.allocate_ui_with_layout(egui::vec2(w.min(card_w), 26.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-                    for e in items {
-                        egui::Frame::none()
-                            .fill(p.card_hi)
-                            .rounding(egui::Rounding::same(12.0))
-                            .inner_margin(egui::Margin::symmetric(9.0, 3.0))
-                            .show(ui, |ui| ui.label(egui::RichText::new(*e).size(12.0).color(p.text)));
+                let font = egui::FontId::proportional(12.0);
+                let (gap, pad, h) = (5.0, 9.0, 22.0);
+                let galleys: Vec<_> = items.iter().map(|e| ui.fonts(|f| f.layout_no_wrap(e.to_string(), font.clone(), p.text))).collect();
+                // Balanced rows: as few as fit in the card, with about the same width each.
+                let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + pad * 2.0).collect();
+                let total_w: f32 = widths.iter().sum::<f32>() + gap * (widths.len() as f32 - 1.0);
+                let n_rows = (total_w / card_w).ceil().max(1.0);
+                let max_w = (total_w / n_rows + 40.0).min(card_w);
+                let mut rows: Vec<Vec<usize>> = vec![vec![]];
+                let mut row_w = 0.0;
+                for (i, g) in galleys.iter().enumerate() {
+                    let w = g.size().x + pad * 2.0;
+                    if !rows.last().unwrap().is_empty() && row_w + gap + w > max_w {
+                        rows.push(vec![]);
+                        row_w = 0.0;
                     }
-                });
+                    row_w += if rows.last().unwrap().is_empty() { w } else { gap + w };
+                    rows.last_mut().unwrap().push(i);
+                }
+                for row in rows {
+                    let total: f32 = row.iter().map(|&i| galleys[i].size().x + pad * 2.0).sum::<f32>() + gap * (row.len() as f32 - 1.0);
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(total, h), Sense::hover());
+                    let mut x = r.left();
+                    for &i in &row {
+                        let w = galleys[i].size().x + pad * 2.0;
+                        let chip = egui::Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2(w, h));
+                        ui.painter().rect_filled(chip, 11.0, p.card_hi);
+                        ui.painter().galley(chip.center() - galleys[i].size() / 2.0, galleys[i].clone(), p.text);
+                        x += w + gap;
+                    }
+                    ui.add_space(gap - ui.spacing().item_spacing.y);
+                }
                 ui.add_space(8.0);
             };
             chips(ui, "OPENS", &["STL", "OBJ", "FBX", "GLB", "GLTF", "PLY", "OFF", "3MF", "AMF", "DAE", "WRL", "3DS", "BIM", "USD", "USDZ"]);
@@ -1216,6 +1238,15 @@ impl App {
             }
             chips(ui, "CONVERTS TO", &["OBJ", "FBX", "GLB", "STL", "PLY"]);
         });
+        // Credit at the bottom, never on top of the content when the window is short.
+        let y = (rect.bottom() - 14.0).max(child.min_rect().bottom() + 26.0);
+        ui.painter().text(
+            egui::pos2(rect.center().x, y),
+            egui::Align2::CENTER_BOTTOM,
+            format!("Developed by Azizul Haque Shaon   ·   v{}", env!("CARGO_PKG_VERSION")),
+            egui::FontId::proportional(12.5),
+            p.faint,
+        );
     }
 
     // ------------------------------------------------------------------ export window

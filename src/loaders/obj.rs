@@ -32,6 +32,12 @@ pub fn load(path: &Path) -> Result<Model, String> {
                 if let Some(d) = mat.diffuse {
                     mesh.color = d;
                 }
+                // "d" = opacity, "Tr" = transparency (1 - d).
+                if let Some(d) = mat.dissolve {
+                    mesh.opacity = d.clamp(0.0, 1.0);
+                } else if let Some(tr) = mat.unknown_param.get("Tr").and_then(|v| v.split_whitespace().next()?.parse::<f32>().ok()) {
+                    mesh.opacity = (1.0 - tr).clamp(0.0, 1.0);
+                }
                 if let Some(tex) = mat.diffuse_texture.as_deref() {
                     // "map_Kd -s 1 1 1 file.png": the file name is the last word.
                     let file = tex.split_whitespace().last().unwrap_or(tex);

@@ -35,6 +35,8 @@ pub struct Mesh {
     pub uvs: Vec<[f32; 2]>,
     /// Base-colour texture: index into `Model::textures`.
     pub texture: Option<usize>,
+    /// Material opacity: 1 = solid, less = see-through (glass).
+    pub opacity: f32,
 }
 
 impl Mesh {
@@ -49,6 +51,7 @@ impl Mesh {
             hidden: false,
             uvs: Vec::new(),
             texture: None,
+            opacity: 1.0,
         }
     }
 
@@ -203,6 +206,11 @@ impl Model {
     pub fn finish(mut self) -> Model {
         for m in &mut self.meshes {
             m.sanitize();
+            // Many files mark glass only by its name (the opacity lives in renderer-specific
+            // shaders), so a solid "glass" material is shown see-through.
+            if m.opacity >= 1.0 && is_glass_name(m.material.as_deref().unwrap_or("")) {
+                m.opacity = GLASS_OPACITY;
+            }
         }
         self.meshes.retain(|m| m.is_valid());
         for m in &self.meshes {
@@ -224,4 +232,12 @@ pub fn fan(poly: &[u32], out: &mut Vec<u32>) {
     for i in 1..poly.len() - 1 {
         out.extend_from_slice(&[poly[0], poly[i], poly[i + 1]]);
     }
+}
+
+/// Opacity given to materials that are glass by name only.
+pub const GLASS_OPACITY: f32 = 0.35;
+
+pub fn is_glass_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["glass", "window_glass", "windshield", "windscreen", "transparent", "crystal"].iter().any(|k| n.contains(k))
 }

@@ -96,6 +96,10 @@ pub fn load(path: &Path) -> Result<Model, String> {
                 let pbr = mat.pbr_metallic_roughness();
                 let c = pbr.base_color_factor();
                 m.color = [c[0], c[1], c[2]];
+                if mat.alpha_mode() == gltf::material::AlphaMode::Blend {
+                    // Blended: the colour's alpha (and the texture's) shows through.
+                    m.opacity = c[3].clamp(0.0, 1.0).min(0.999);
+                }
                 m.material = Some(mat.name().unwrap_or("material").to_string());
                 if let Some(info) = pbr.base_color_texture() {
                     if let Some(tc) = reader.read_tex_coords(info.tex_coord()) {

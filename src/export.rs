@@ -272,6 +272,15 @@ fn unique_names(meshes: &[Mesh], prefix: &str, no_spaces: bool) -> Vec<String> {
 }
 
 /// One material per distinct (name, colour, texture).
+/// Opacity of each material (taken from the first part that uses it).
+fn mat_opacity(meshes: &[Mesh], mat_of: &[usize], count: usize) -> Vec<f32> {
+    let mut o = vec![1.0; count];
+    for (m, &k) in meshes.iter().zip(mat_of).rev() {
+        o[k] = m.opacity.clamp(0.0, 1.0);
+    }
+    o
+}
+
 fn materials(meshes: &[Mesh]) -> (Vec<(String, [f32; 3], Option<usize>)>, Vec<usize>) {
     let mut mats: Vec<(String, [f32; 3], Option<usize>)> = Vec::new();
     let mut of = Vec::with_capacity(meshes.len());
@@ -310,8 +319,11 @@ fn write_obj(meshes: &[Mesh], texs: &[TexOut], path: &Path, mtl_path: &Path) -> 
 
     let mut w = create(mtl_path)?;
     writeln!(w, "# 3D Viewer export")?;
-    for (n, c, t) in &mats_t {
-        writeln!(w, "\nnewmtl {n}\nKa 0 0 0\nKd {:.6} {:.6} {:.6}\nKs 0.1 0.1 0.1\nNs 50\nd 1\nillum 2", c[0], c[1], c[2])?;
+    let alpha = mat_opacity(meshes, &mat_of, mats_t.len());
+    for (k, (n, c, t)) in mats_t.iter().enumerate() {
+        let d = alpha[k];
+        let illum = if d < 1.0 { 4 } else { 2 };
+        writeln!(w, "\nnewmtl {n}\nKa 0 0 0\nKd {:.6} {:.6} {:.6}\nKs 0.1 0.1 0.1\nNs 50\nd {d:.4}\nillum {illum}", c[0], c[1], c[2])?;
         if let Some((file, _)) = t.and_then(|i| texs.get(i)).and_then(|x| x.as_ref()) {
             writeln!(w, "map_Kd {file}")?;
         }
@@ -517,14 +529,21 @@ fn write_glb(meshes: &[Mesh], texs: &[TexOut], path: &Path) -> std::io::Result<(
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
+    let alpha = mat_opacity(meshes, &mat_of, mats.len());
     let materials: Vec<Value> = mats
         .iter()
-        .map(|(n, c, t)| {
-            let mut pbr = json!({"baseColorFactor": [c[0], c[1], c[2], 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.6});
+        .enumerate()
+        .map(|(k, (n, c, t))| {
+            let a = alpha[k];
+            let mut pbr = json!({"baseColorFactor": [c[0], c[1], c[2], a], "metallicFactor": 0.0, "roughnessFactor": 0.6});
             if let Some(ti) = t.and_then(|i| tex_index.get(i).copied().flatten()) {
                 pbr["baseColorTexture"] = json!({"index": ti});
             }
-            json!({"name": n, "doubleSided": true, "pbrMetallicRoughness": pbr})
+            let mut m = json!({"name": n, "doubleSided": true, "pbrMetallicRoughness": pbr});
+            if a < 1.0 {
+                m["alphaMode"] = json!("BLEND");
+            }
+            m
         })
         .collect();
     let mut doc = json!({
@@ -831,8 +850,10 @@ fn write_fbx(meshes: &[Mesh], texs: &[TexOut], path: &Path, unit_cm: f64) -> std
             connections.push(n("C", vec![s("OP"), P::I64(tex_id(i)), P::I64(mat_id(k)), s("DiffuseColor")]));
         }
     }
+    let alpha = mat_opacity(meshes, &mat_of, mats.len());
     for (k, (name, c, _)) in mats.iter().enumerate() {
         let col = || vec![P::F64(c[0] as f64), P::F64(c[1] as f64), P::F64(c[2] as f64)];
+        let a = alpha[k] as f64;
         objects.push(nc(
             "Material",
             vec![P::I64(mat_id(k)), s(&format!("{name}\u{0}\u{1}Material")), s("")],
@@ -849,6 +870,9 @@ fn write_fbx(meshes: &[Mesh], texs: &[TexOut], path: &Path, unit_cm: f64) -> std
                         prop("SpecularColor", "Color", "", "A", vec![P::F64(0.1), P::F64(0.1), P::F64(0.1)]),
                         prop("Shininess", "Number", "", "A", vec![P::F64(20.0)]),
                         prop("Diffuse", "Vector3D", "Vector", "", col()),
+                        prop("TransparentColor", "Color", "", "A", vec![P::F64(1.0), P::F64(1.0), P::F64(1.0)]),
+                        prop("TransparencyFactor", "Number", "", "A", vec![P::F64(1.0 - a)]),
+                        prop("Opacity", "Number", "", "A", vec![P::F64(a)]),
                     ],
                 ),
             ],

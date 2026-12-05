@@ -113,8 +113,11 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     v.selection.bg_fill = ACCENT;
     v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
 
-    ctx.style_mut(|s| {
-        s.visuals = v;
+    // Pin the theme: otherwise egui follows the Windows light/dark setting and swaps in its own
+    // style, which left light text on white cards on PCs set to the light theme.
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+    ctx.all_styles_mut(|s| {
+        s.visuals = v.clone();
         s.spacing.item_spacing = egui::vec2(8.0, 7.0);
         s.spacing.button_padding = egui::vec2(10.0, 6.0);
         s.spacing.interact_size.y = 30.0;
@@ -124,4 +127,23 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         s.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
         s.text_styles.insert(TextStyle::Small, FontId::new(12.0, FontFamily::Proportional));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui;
+    /// On a PC set to the Windows light theme egui would pick its light style; the app's own
+    /// choice must win (light text on white cards otherwise).
+    #[test]
+    fn theme_ignores_system_setting() {
+        for (system, dark) in [(egui::Theme::Light, true), (egui::Theme::Dark, false), (egui::Theme::Light, false)] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::System);
+            super::apply(&ctx, dark);
+            // eframe reports the Windows setting after the app has started.
+            ctx.options_mut(|o| o.fallback_theme = system);
+            assert_eq!(ctx.style().visuals.dark_mode, dark, "system {system:?}");
+            assert_eq!(ctx.style().visuals.panel_fill, super::pal(dark).panel);
+        }
+    }
 }
