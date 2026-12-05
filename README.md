@@ -8,10 +8,11 @@
 Open a 3D file the way you open a JPG: double-click, drag and drop, or "Open with".
 Then convert it to OBJ, FBX, GLB, STL or PLY for 3ds Max, Maya, Cinema 4D, Blender and more.
 
-[![Release](https://github.com/shaonfl3d/Offline-3D-Viewer/actions/workflows/release.yml/badge.svg)](https://github.com/shaonfl3d/Offline-3D-Viewer/actions/workflows/release.yml)
-[![Latest release](https://img.shields.io/github/v/release/shaonfl3d/Offline-3D-Viewer?label=download)](https://github.com/shaonfl3d/Offline-3D-Viewer/releases/latest)
-![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-4f7cff)
-![Offline](https://img.shields.io/badge/works-100%25%20offline-2ea44f)
+<img width="2026" height="1114" alt="image" src="https://github.com/user-attachments/assets/42cd68e2-204a-4d01-8e43-566aad27db1a" />
+<img width="2026" height="1110" alt="image" src="https://github.com/user-attachments/assets/374b1be0-f596-47c6-a34f-8b88915dd5c8" />
+<img width="2033" height="1116" alt="image" src="https://github.com/user-attachments/assets/5992b4a9-42a4-490d-ae94-f266aeb8807e" />
+
+
 
 Developed by **Azizul Haque Shaon**
 
