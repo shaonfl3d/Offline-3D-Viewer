@@ -26,8 +26,6 @@ Developed by **Azizul Haque Shaon**
 <details>
 <summary>Screenshots of version 3.0</summary>
 
-<img width="1365" height="853" alt="image" src="https://github.com/user-attachments/assets/d1993821-fe80-440e-a13e-24361f5de979" />
-<img width="1925" height="1053" alt="3D Viewer with a model open" src="https://github.com/user-attachments/assets/2aa1ae90-c3a4-47d4-b93c-c3537cc8982f" />
 <img width="1928" height="1045" alt="Shaders and lighting" src="https://github.com/user-attachments/assets/6d35b816-f57a-44dd-9bce-55419d4f1a5f" />
 <img width="1934" height="1055" alt="Mesh list and details" src="https://github.com/user-attachments/assets/65a4f956-929d-4c17-bd5f-4f96783ef6f8" />
 <img width="1927" height="1050" alt="Wireframe view" src="https://github.com/user-attachments/assets/01f9f0fa-ed78-47dd-8ec0-64f04db306de" />
