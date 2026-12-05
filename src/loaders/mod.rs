@@ -8,7 +8,9 @@ mod obj;
 mod off;
 mod ply;
 mod stl;
+pub mod texture;
 mod threedmf;
+mod usd;
 mod threeds;
 mod vrml;
 mod amf;
@@ -30,11 +32,12 @@ pub const CAD_ENABLED: bool = cfg!(any(feature = "cad", feature = "cad-system"))
 #[cfg(any(feature = "cad", feature = "cad-system"))]
 pub const SUPPORTED: &[&str] = &[
     "stl", "obj", "ply", "off", "gltf", "glb", "3mf", "amf", "dae", "wrl", "3ds", "bim", "fbx",
-    "step", "stp", "iges", "igs", "brep", "brp", "fcstd",
+    "usd", "usda", "usdc", "usdz", "step", "stp", "iges", "igs", "brep", "brp", "fcstd",
 ];
 #[cfg(not(any(feature = "cad", feature = "cad-system")))]
 pub const SUPPORTED: &[&str] = &[
     "stl", "obj", "ply", "off", "gltf", "glb", "3mf", "amf", "dae", "wrl", "3ds", "bim", "fbx",
+    "usd", "usda", "usdc", "usdz",
 ];
 
 /// Formats not available in this build (shown with a clear message).
@@ -69,6 +72,7 @@ pub fn load(path: &Path) -> Result<Model, String> {
         "3ds" => threeds::load(path)?,
         "bim" => bim::load(path)?,
         "fbx" => fbx::load(path)?,
+        "usd" | "usda" | "usdc" | "usdz" => usd::load(path)?,
         #[cfg(any(feature = "cad", feature = "cad-system"))]
         e if CAD.contains(&e) => cad::load(path, e)?,
         e if CAD.contains(&e) => {

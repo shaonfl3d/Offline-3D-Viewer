@@ -9,12 +9,15 @@ const VERT: &str = r#"#version 330 core
 layout(location=0) in vec3 a_pos;
 layout(location=1) in vec3 a_nrm;
 layout(location=2) in vec3 a_col;
+layout(location=3) in vec2 a_uv;
 uniform mat4 u_mvp;
 uniform mat4 u_view_model;
 out vec3 v_pos;
 out vec3 v_nrm;
 out vec3 v_col;
+out vec2 v_uv;
 void main() {
+    v_uv = a_uv;
     gl_Position = u_mvp * vec4(a_pos, 1.0);
     v_pos = (u_view_model * vec4(a_pos, 1.0)).xyz;
     v_nrm = mat3(u_view_model) * a_nrm;
@@ -26,6 +29,9 @@ const FRAG: &str = r#"#version 330 core
 in vec3 v_pos;
 in vec3 v_nrm;
 in vec3 v_col;
+in vec2 v_uv;
+uniform int u_has_base;
+uniform sampler2D u_base;
 uniform int u_flat;
 uniform int u_wire;
 uniform vec3 u_tint;
@@ -70,7 +76,13 @@ void main() {
     if (u_wire == 1) { frag = vec4(u_tint, 1.0); return; }
     vec3 n = (u_flat == 1) ? normalize(cross(dFdx(v_pos), dFdy(v_pos))) : normalize(v_nrm);
     n = faceforward(n, v_pos, n);
-    vec3 base = (u_override == 1) ? u_ocol : v_col;
+    vec3 base = v_col;
+    if (u_has_base == 1) {
+        vec4 t = texture(u_base, v_uv);
+        if (t.a < 0.5) discard;          // cut-out textures (leaves, wings, decals)
+        base *= t.rgb;
+    }
+    if (u_override == 1) base = u_ocol;
     vec3 V = normalize(-v_pos);
     vec3 L = normalize(u_ldir);
     float ndl = max(dot(n, L), 0.0);
@@ -111,12 +123,16 @@ struct GpuMesh {
     vbo: glow::Buffer,
     ebo: glow::Buffer,
     count: i32,
+    /// Index into `Renderer::textures`.
+    tex: Option<usize>,
 }
 
 pub struct Renderer {
     program: glow::Program,
     meshes: Vec<GpuMesh>,
     matcap_tex: Option<glow::Texture>,
+    /// The model's base-colour textures.
+    textures: Vec<glow::Texture>,
 }
 
 /// Everything the shader needs to know about the "look" (light, shader, material override).
@@ -144,6 +160,8 @@ pub struct DrawParams {
     pub mode: u8,
     pub visible: Vec<bool>,
     pub selected: Option<usize>,
+    /// Show base-colour textures.
+    pub textures: bool,
 }
 
 fn as_bytes<T>(v: &[T]) -> &[u8] {
@@ -173,7 +191,7 @@ impl Renderer {
                 gl.detach_shader(program, sh);
                 gl.delete_shader(sh);
             }
-            Ok(Renderer { program, meshes: Vec::new(), matcap_tex: None })
+            Ok(Renderer { program, meshes: Vec::new(), matcap_tex: None, textures: Vec::new() })
         }
     }
 
@@ -193,6 +211,9 @@ impl Renderer {
                 gl.delete_vertex_array(m.vao);
                 gl.delete_buffer(m.vbo);
                 gl.delete_buffer(m.ebo);
+            }
+            for t in self.textures.drain(..) {
+                gl.delete_texture(t);
             }
         }
     }
@@ -232,17 +253,48 @@ impl Renderer {
 
     pub fn upload(&mut self, gl: &glow::Context, model: &Model) {
         self.clear(gl);
+        for t in &model.textures {
+            unsafe {
+                let tex = gl.create_texture().unwrap();
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    t.width as i32,
+                    t.height as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    Some(&t.rgba),
+                );
+                gl.generate_mipmap(glow::TEXTURE_2D);
+                for (k, v) in [
+                    (glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR),
+                    (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                    (glow::TEXTURE_WRAP_S, glow::REPEAT),
+                    (glow::TEXTURE_WRAP_T, glow::REPEAT),
+                ] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
+                }
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                self.textures.push(tex);
+            }
+        }
         for mesh in &model.meshes {
             let normals = if mesh.normals.len() == mesh.positions.len() {
                 mesh.normals.clone()
             } else {
                 smooth_normals(&mesh.positions, &mesh.indices)
             };
-            let mut data: Vec<f32> = Vec::with_capacity(mesh.positions.len() * 9);
+            let has_uv = mesh.uvs.len() == mesh.positions.len();
+            let mut data: Vec<f32> = Vec::with_capacity(mesh.positions.len() * 11);
             for (i, p) in mesh.positions.iter().enumerate() {
                 data.extend_from_slice(p);
                 data.extend_from_slice(&normals[i]);
                 data.extend_from_slice(&mesh.color);
+                data.extend_from_slice(if has_uv { &mesh.uvs[i] } else { &[0.0, 0.0] });
             }
             unsafe {
                 let vao = gl.create_vertex_array().unwrap();
@@ -253,13 +305,14 @@ impl Renderer {
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&data), glow::STATIC_DRAW);
                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
                 gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, as_bytes(&mesh.indices), glow::STATIC_DRAW);
-                let stride = 9 * 4;
-                for (loc, off) in [(0u32, 0i32), (1, 12), (2, 24)] {
+                let stride = 11 * 4;
+                for (loc, size, off) in [(0u32, 3, 0i32), (1, 3, 12), (2, 3, 24), (3, 2, 36)] {
                     gl.enable_vertex_attrib_array(loc);
-                    gl.vertex_attrib_pointer_f32(loc, 3, glow::FLOAT, false, stride, off);
+                    gl.vertex_attrib_pointer_f32(loc, size, glow::FLOAT, false, stride, off);
                 }
                 gl.bind_vertex_array(None);
-                self.meshes.push(GpuMesh { vao, vbo, ebo, count: mesh.indices.len() as i32 });
+                let tex = mesh.texture.filter(|&t| has_uv && t < self.textures.len());
+                self.meshes.push(GpuMesh { vao, vbo, ebo, count: mesh.indices.len() as i32, tex });
             }
         }
     }
@@ -298,6 +351,8 @@ impl Renderer {
             let u_wire = loc("u_wire");
             let u_tint = loc("u_tint");
 
+            let u_has_base = loc("u_has_base");
+            gl.uniform_1_i32(loc("u_base").as_ref(), 1);
             let draw_all = |wire: bool| {
                 for (i, m) in self.meshes.iter().enumerate() {
                     if !p.visible.get(i).copied().unwrap_or(true) {
@@ -312,6 +367,13 @@ impl Renderer {
                         gl.uniform_3_f32(u_tint.as_ref(), 1.0, 0.75, 0.1);
                     } else {
                         gl.uniform_3_f32(u_tint.as_ref(), -1.0, 0.0, 0.0);
+                    }
+                    let tex = if wire || !p.textures { None } else { m.tex.and_then(|t| self.textures.get(t)) };
+                    gl.uniform_1_i32(u_has_base.as_ref(), tex.is_some() as i32);
+                    if let Some(t) = tex {
+                        gl.active_texture(glow::TEXTURE1);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(*t));
+                        gl.active_texture(glow::TEXTURE0);
                     }
                     gl.bind_vertex_array(Some(m.vao));
                     gl.draw_elements(glow::TRIANGLES, m.count, glow::UNSIGNED_INT, 0);
@@ -337,6 +399,9 @@ impl Renderer {
             // Restore state for egui.
             gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
             gl.bind_vertex_array(None);
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.use_program(None);
             gl.disable(glow::DEPTH_TEST);

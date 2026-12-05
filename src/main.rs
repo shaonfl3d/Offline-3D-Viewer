@@ -84,6 +84,8 @@ struct App {
     /// Open the export window as soon as the next file has loaded ("Convert a file").
     convert_after_load: bool,
     notice: Option<(String, bool, Instant)>,
+    /// Show the model's textures.
+    textures_on: bool,
 }
 
 impl App {
@@ -135,6 +137,7 @@ impl App {
             export_rx: None,
             convert_after_load: false,
             notice: None,
+            textures_on: true,
         };
         if let Some(p) = initial {
             app.start_load(&cc.egui_ctx, p);
@@ -892,6 +895,7 @@ impl App {
             visible: self.visible.clone(),
             selected: self.selected,
             style: self.look.style(view),
+            textures: self.textures_on,
         };
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(r) = renderer.lock() {
@@ -1038,7 +1042,7 @@ impl App {
                 });
                 ui.add_space(8.0);
             };
-            chips(ui, "OPENS", &["STL", "OBJ", "FBX", "GLB", "GLTF", "PLY", "OFF", "3MF", "AMF", "DAE", "WRL", "3DS", "BIM"]);
+            chips(ui, "OPENS", &["STL", "OBJ", "FBX", "GLB", "GLTF", "PLY", "OFF", "3MF", "AMF", "DAE", "WRL", "3DS", "BIM", "USD", "USDZ"]);
             if loaders::CAD_ENABLED {
                 chips(ui, "CAD", &["STEP", "IGES", "BREP", "FCSTD"]);
             }
@@ -1182,12 +1186,13 @@ impl App {
             .filter(|(i, _)| !self.export_visible_only || self.visible.get(*i).copied().unwrap_or(true))
             .map(|(_, m)| m.clone())
             .collect();
+        let textures = model.textures.clone();
         let opt = self.export_opt;
         let (tx, rx) = mpsc::channel();
         self.export_rx = Some(rx);
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(move || export::export(&meshes, &out, f, opt))
+            let r = std::panic::catch_unwind(move || export::export(&meshes, &textures, &out, f, opt))
                 .unwrap_or_else(|_| Err("The exporter crashed.".to_string()));
             let _ = tx.send(r);
             ctx2.request_repaint();

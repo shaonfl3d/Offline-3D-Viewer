@@ -16,7 +16,9 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 serde_json = "1"
 fbxcel-dom = "0.0.10"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp", "tiff"] }
+openusd = "0.9"
+openusd-schemas = { version = "0.9", features = ["geom"] }
 egui-phosphor = "0.7.3"
 
 # CAD formats (STEP, IGES, BREP, FCStd): small C++ shim around OpenCASCADE, see cad-sys/

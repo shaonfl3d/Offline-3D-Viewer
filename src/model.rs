@@ -8,6 +8,17 @@ pub struct Material {
     pub color: [f32; 3],
 }
 
+/// A decoded image (RGBA8, first row = top of the image).
+#[derive(Clone, Debug)]
+pub struct Texture {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    #[allow(dead_code)]
+    pub has_alpha: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Mesh {
     pub name: String,
@@ -20,6 +31,10 @@ pub struct Mesh {
     pub material: Option<String>,
     /// Loaded but not shown at first (the source file marked it as hidden).
     pub hidden: bool,
+    /// Texture coordinates, one per position; origin at the top-left of the image (glTF style).
+    pub uvs: Vec<[f32; 2]>,
+    /// Base-colour texture: index into `Model::textures`.
+    pub texture: Option<usize>,
 }
 
 impl Mesh {
@@ -32,6 +47,8 @@ impl Mesh {
             color: [0.72, 0.74, 0.78],
             material: None,
             hidden: false,
+            uvs: Vec::new(),
+            texture: None,
         }
     }
 
@@ -76,6 +93,12 @@ impl Mesh {
         if self.normals.len() != self.positions.len() {
             self.normals.clear();
         }
+        if self.uvs.len() != self.positions.len() {
+            self.uvs.clear();
+        }
+        if self.uvs.is_empty() {
+            self.texture = None;
+        }
     }
 }
 
@@ -84,6 +107,10 @@ pub struct Model {
     pub meshes: Vec<Mesh>,
     pub materials: Vec<Material>,
     pub format: String,
+    /// Decoded texture images (shared, so copies of the model stay cheap).
+    pub textures: Vec<std::sync::Arc<Texture>>,
+    /// Texture files the model refers to that could not be found or read.
+    pub missing_textures: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug)]

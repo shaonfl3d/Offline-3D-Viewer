@@ -287,10 +287,22 @@ fn samples_folder() {
         return;
     };
     let mut failed = 0;
-    let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+    // Every file in the folder and its subfolders.
+    let mut entries = Vec::new();
+    let mut todo = vec![std::path::PathBuf::from(dir)];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if super::SUPPORTED.contains(&super::ext_of(&p).as_str()) {
+                entries.push(p);
+            }
+        }
+    }
     entries.sort();
     for path in entries.into_iter().filter(|p| p.is_file()) {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = path.to_string_lossy().into_owned();
         let t = std::time::Instant::now();
         match load(&path) {
             Ok(m) => {
@@ -314,4 +326,168 @@ fn samples_folder() {
         }
     }
     assert_eq!(failed, 0, "{failed} file(s) could not be opened");
+}
+
+/// Textured models made in Blender (samples/textured): a plane, a cube and a two-material cube
+/// using a 64x64 image with red / green / blue / yellow quarters, and a plain red cube.
+mod textured {
+    use super::load;
+    use crate::model::{Mesh, Model};
+    use std::path::PathBuf;
+
+    fn sample(name: &str) -> Model {
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/textured").join(name);
+        load(&p).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn find<'a>(m: &'a Model, name: &str) -> &'a Mesh {
+        m.meshes.iter().find(|x| x.name.starts_with(name)).unwrap_or_else(|| {
+            panic!("no mesh {name}: {:?}", m.meshes.iter().map(|x| &x.name).collect::<Vec<_>>())
+        })
+    }
+
+    /// Colour of the texture under a UV coordinate (top-left origin).
+    fn texel(m: &Model, mesh: &Mesh, uv: [f32; 2]) -> [u8; 3] {
+        let t = &m.textures[mesh.texture.expect("mesh has a texture")];
+        let x = ((uv[0].clamp(0.0, 0.999)) * t.width as f32) as usize;
+        let y = ((uv[1].clamp(0.0, 0.999)) * t.height as f32) as usize;
+        let i = (y * t.width as usize + x) * 4;
+        [t.rgba[i], t.rgba[i + 1], t.rgba[i + 2]]
+    }
+
+    fn check(name: &str) -> Model {
+        check_model(name, sample(name))
+    }
+
+    fn check_model(name: &str, m: Model) -> Model {
+        assert!(m.missing_textures.is_empty(), "{name}: missing {:?}", m.missing_textures);
+        assert!(!m.textures.is_empty(), "{name}: no textures");
+        let plane = find(&m, "TexPlane");
+        assert_eq!(plane.uvs.len(), plane.positions.len(), "{name}: plane UVs");
+        // In Blender the plane's corner at (-1, -1) has UV (0, 0): the image's bottom-left quarter (blue).
+        // Files are Y-up, so Blender's -Y is +Z here. Pick that corner and sample slightly inwards.
+        let k = (0..plane.positions.len())
+            .min_by(|&a, &b| {
+                let s = |p: [f32; 3]| p[0] - p[2];
+                s(plane.positions[a]).partial_cmp(&s(plane.positions[b])).unwrap()
+            })
+            .unwrap();
+        let uv = plane.uvs[k];
+        let inward = [uv[0] + 0.2, uv[1] - 0.2];
+        assert_eq!(texel(&m, plane, inward), [0, 0, 255], "{name}: corner {:?} uv {:?}", plane.positions[k], uv);
+        // Untextured red cube keeps its colour.
+        let red = find(&m, "PlainCube");
+        assert!(red.texture.is_none() && red.color[0] > 0.6 && red.color[1] < 0.3, "{name}: {:?}", red.color);
+        m
+    }
+
+    #[test]
+    fn fbx_embedded_texture() {
+        check("embed.fbx");
+    }
+
+    #[test]
+    fn fbx_external_texture() {
+        check("external.fbx");
+    }
+
+    #[test]
+    fn obj_texture() {
+        check("scene.obj");
+    }
+
+    #[test]
+    fn glb_and_gltf_textures() {
+        check("scene.glb");
+        check("scene.gltf");
+    }
+
+    #[test]
+    fn usd_textures() {
+        for f in ["scene.usda", "scene.usdc", "scene.usdz"] {
+            let m = check(f);
+            let parts: Vec<_> = m.meshes.iter().filter(|x| x.name.starts_with("TwoMat")).collect();
+            assert_eq!(parts.len(), 2, "{f}: {:?}", m.meshes.iter().map(|x| &x.name).collect::<Vec<_>>());
+            assert!(parts.iter().any(|p| p.texture.is_none() && p.color[2] > 0.6), "{f}");
+        }
+    }
+
+    #[test]
+    fn usd_places_objects_like_glb() {
+        let glb = sample("scene.glb");
+        for f in ["scene.usda", "scene.usdc", "scene.usdz"] {
+            let usd = sample(f);
+            for n in ["TexPlane", "TexCube", "PlainCube"] {
+                let b = |m: &Model| crate::model::mesh_bounds(find(m, n)).unwrap();
+                let (a, g) = (b(&usd), b(&glb));
+                assert!((a.min - g.min).length() < 1e-3 && (a.max - g.max).length() < 1e-3, "{f} {n}: {a:?} vs {g:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fbx_two_materials_become_two_parts() {
+        let m = sample("embed.fbx");
+        let parts: Vec<_> = m.meshes.iter().filter(|x| x.name.starts_with("TwoMat")).collect();
+        assert_eq!(parts.len(), 2, "{:?}", m.meshes.iter().map(|x| &x.name).collect::<Vec<_>>());
+        assert!(parts.iter().any(|p| p.texture.is_some()) && parts.iter().any(|p| p.texture.is_none() && p.color[2] > 0.6));
+    }
+
+    #[test]
+    fn fbx_places_objects_like_glb() {
+        // Object transforms: every part must sit where the glTF export (which has no hidden
+        // transform tricks) puts it, scaled by the FBX unit.
+        let fbx = sample("embed.fbx");
+        let glb = sample("scene.glb");
+        let centre = |m: &Model, n: &str| {
+            let b = crate::model::mesh_bounds(find(m, n)).unwrap();
+            (b.min + b.max) * 0.5
+        };
+        let size = |m: &Model, n: &str| crate::model::mesh_bounds(find(m, n)).unwrap().size();
+        let k = size(&fbx, "PlainCube").x / size(&glb, "PlainCube").x; // FBX unit scale
+        for n in ["TexPlane", "TexCube", "PlainCube"] {
+            let (a, b) = (centre(&fbx, n) / k, centre(&glb, n));
+            assert!((a - b).length() < 1e-3, "{n}: fbx {a:?} glb {b:?} (scale {k})");
+            assert!((size(&fbx, n) / k - size(&glb, n)).length() < 1e-3, "{n} size");
+        }
+    }
+
+    /// Converting a textured model keeps its textures: export to OBJ, FBX and GLB, then load
+    /// the result again and run the same checks (corner colour, untextured part).
+    #[test]
+    fn export_keeps_textures() {
+        use crate::export::{export, Format, Options};
+        let dir = std::env::temp_dir().join(format!("viewer3d_tex_rt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for src in ["scene.glb", "embed.fbx", "scene.obj"] {
+            let m = sample(src);
+            for f in [Format::Obj, Format::Fbx, Format::Glb] {
+                let out = dir.join(format!("{}_{}.{}", src.replace('.', "_"), f.ext(), f.ext()));
+                let opt = Options { unit: crate::export::Unit::Meter, ..Options::default() };
+                let rep = export(&m.meshes, &m.textures, &out, f, opt).unwrap();
+                if f != Format::Glb {
+                    assert!(rep.files.iter().any(|p| p.extension().is_some_and(|e| e == "png")), "{src}->{:?}: no png", f);
+                }
+                let back = load(&out).unwrap_or_else(|e| panic!("{src}->{:?}: {e}", f));
+                let label = format!("{src}->{:?}", f);
+                let back = check_model(&label, back);
+                let tw = back.meshes.iter().filter(|x| x.name.starts_with("TwoMat")).count();
+                assert!(tw >= 2 || back.meshes.iter().any(|x| x.name.starts_with("TwoMat") && x.texture.is_some()), "{label}");
+            }
+            if std::env::var_os("VIEWER3D_KEEP").is_some() {
+                continue;
+            }
+            // FBX embeds the image: it still opens with the PNG removed.
+            let fbx = dir.join(format!("{}_fbx.fbx", src.replace('.', "_")));
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                if e.path().extension().is_some_and(|x| x == "png") {
+                    std::fs::remove_file(e.path()).unwrap();
+                }
+            }
+            check_model("fbx embedded", load(&fbx).unwrap());
+        }
+        if std::env::var_os("VIEWER3D_KEEP").is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

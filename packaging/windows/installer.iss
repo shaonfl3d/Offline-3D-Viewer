@@ -54,6 +54,10 @@ Root: HKA; Subkey: "Software\Classes\.wrl\OpenWithProgids"; ValueType: string; V
 Root: HKA; Subkey: "Software\Classes\.3ds\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.bim\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.fbx\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.usd\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.usda\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.usdc\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.usdz\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.step\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.stp\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.iges\OpenWithProgids"; ValueType: string; ValueName: "3DViewer.File"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
